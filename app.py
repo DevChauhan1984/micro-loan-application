@@ -687,6 +687,79 @@ def read_xlsx(data):
         out[sh.attrib['name']]=rows
     return out
 
+def xlsx_col_letter(idx):
+    s = ''
+    while idx > 0:
+        idx, rem = divmod(idx - 1, 26)
+        s = chr(65 + rem) + s
+    return s
+
+
+def build_xlsx_bytes(sheets):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        ct_sheets = ''.join(
+            f'<Override PartName="/xl/worksheets/sheet{i}.xml" '
+            f'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            for i in range(1, len(sheets) + 1)
+        )
+        zf.writestr('[Content_Types].xml', (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            f'{ct_sheets}</Types>'
+        ))
+        zf.writestr('_rels/.rels', (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+            'Target="xl/workbook.xml"/></Relationships>'
+        ))
+        wb_sheets = ''.join(
+            f'<sheet name="{escape(name[:31], quote=True)}" sheetId="{i}" r:id="rId{i}"/>'
+            for i, (name, _, _) in enumerate(sheets, 1)
+        )
+        zf.writestr('xl/workbook.xml', (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            f'<sheets>{wb_sheets}</sheets></workbook>'
+        ))
+        wb_rels = ''.join(
+            f'<Relationship Id="rId{i}" '
+            f'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{i}.xml"/>'
+            for i in range(1, len(sheets) + 1)
+        )
+        zf.writestr('xl/_rels/workbook.xml.rels', (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            f'{wb_rels}</Relationships>'
+        ))
+
+        for i, (_, headers, rows) in enumerate(sheets, 1):
+            all_rows = [headers] + list(rows)
+            xml_rows = []
+            for r_idx, row in enumerate(all_rows, 1):
+                cells = []
+                for c_idx, val in enumerate(row, 1):
+                    ref = f'{xlsx_col_letter(c_idx)}{r_idx}'
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        cells.append(f'<c r="{ref}"><v>{val}</v></c>')
+                    else:
+                        txt = '' if val is None else str(val)
+                        cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{escape(txt)}</t></is></c>')
+                xml_rows.append(f'<row r="{r_idx}">{"".join(cells)}</row>')
+            zf.writestr(f'xl/worksheets/sheet{i}.xml', (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                f'<sheetData>{"".join(xml_rows)}</sheetData></worksheet>'
+            ))
+    return buf.getvalue()
+
 def multipart_data(h):
     n=int(h.headers.get('Content-Length','0')); raw=h.rfile.read(n); ctype=h.headers.get('Content-Type','')
     if 'multipart/form-data' not in ctype: return {},None,None
@@ -834,6 +907,8 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/customer/') and path.endswith('/edit'):
                 return self.edit_customer_page(int(path.split('/')[-2]))
             if path.startswith('/loan/'): return self.loan_detail(int(path.split('/')[-1]))
+            if path=='/backup/download.db': return self.download_db_backup()
+            if path=='/backup/download.xlsx': return self.download_excel_backup(q)
             if path=='/export/payments.csv': return self.export_csv('payments')
             if path=='/export/expenses.csv': return self.export_csv('expenses')
             send_html(self,page('404','<div class="panel bad"><h1>404</h1>Page not found.</div>'),404)
@@ -1132,7 +1207,232 @@ class Handler(BaseHTTPRequestHandler):
         return self.legacy_import_page(result)
 
     def backup(self):
-        os.makedirs(os.path.join(BASE,'backups'),exist_ok=True); stamp=datetime.now().strftime('%Y%m%d_%H%M%S'); target=os.path.join(BASE,'backups',f'microloan_backup_{stamp}.db'); shutil.copy2(DB,target); data=open(target,'rb').read(); self.send_response(200); self.send_header('Content-Type','application/octet-stream'); self.send_header('Content-Disposition',f'attachment; filename="{os.path.basename(target)}"'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+        today = date.today().isoformat()
+        body = f'''
+        <h1>Backup &amp; Data Download</h1>
+        <div class="grid">
+            <div class="panel">
+                <h2>1. Full SQLite Database Backup (.db)</h2>
+                <p>Download a complete binary snapshot of the database (all branches, customers, loans, schedules, payments, expenses, and audit logs).</p>
+                <a class="linkbtn" href="/backup/download.db">Download Full .db Backup</a>
+                <p class="muted" style="margin-top:10px;">Best for full system recovery.</p>
+            </div>
+
+            <div class="panel">
+                <h2>2. Quick Period Excel Backups (.xlsx)</h2>
+                <p>Download Excel backups formatted for easy viewing and re-importing via <b>Legacy Load</b>:</p>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;">
+                    <a class="linkbtn" href="/backup/download.xlsx?period=all">All Data (.xlsx)</a>
+                    <a class="linkbtn" href="/backup/download.xlsx?period=day">Today (.xlsx)</a>
+                    <a class="linkbtn" href="/backup/download.xlsx?period=week">This Week (.xlsx)</a>
+                    <a class="linkbtn" href="/backup/download.xlsx?period=month">This Month (.xlsx)</a>
+                    <a class="linkbtn" href="/backup/download.xlsx?period=year">This Year (.xlsx)</a>
+                </div>
+                <p class="muted" style="margin-top:10px;">Includes Branches, Customers, Loans, Collections, and Expenses sheets.</p>
+            </div>
+
+            <div class="panel">
+                <h2>3. Custom Date Range Excel Backup</h2>
+                <form method="get" action="/backup/download.xlsx">
+                    <input type="hidden" name="period" value="custom">
+                    <label>From Date*</label>
+                    <input type="date" name="from" value="{today}" required>
+                    <label>To Date*</label>
+                    <input type="date" name="to" value="{today}" required>
+                    <label>&nbsp;</label>
+                    <button type="submit">Download Custom .xlsx</button>
+                </form>
+            </div>
+        </div>
+        '''
+        send_html(self, page('Backup', body))
+
+    def download_db_backup(self):
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        target = os.path.join(BACKUP_DIR, f'microloan_backup_{stamp}.db')
+        src = conn()
+        dst = sqlite3.connect(target)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        with open(target, 'rb') as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('Content-Disposition', f'attachment; filename="{os.path.basename(target)}"')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def download_excel_backup(self, q):
+        period = (q.get('period', ['all'])[0] or 'all').lower()
+        today_dt = date.today()
+        start_d = None
+        end_d = None
+        label = 'all'
+
+        if period == 'day':
+            start_d = end_d = today_dt.isoformat()
+            label = f'day_{start_d}'
+        elif period == 'week':
+            start_d = (today_dt - timedelta(days=today_dt.weekday())).isoformat()
+            end_d = today_dt.isoformat()
+            label = f'week_{start_d}_to_{end_d}'
+        elif period == 'month':
+            start_d = today_dt.replace(day=1).isoformat()
+            end_d = today_dt.isoformat()
+            label = f'month_{today_dt.strftime("%Y_%m")}'
+        elif period == 'year':
+            start_d = today_dt.replace(month=1, day=1).isoformat()
+            end_d = today_dt.isoformat()
+            label = f'year_{today_dt.year}'
+        elif period == 'custom':
+            f_str = (q.get('from', [''])[0] or '').strip()
+            t_str = (q.get('to', [''])[0] or '').strip()
+            try:
+                date.fromisoformat(f_str)
+                date.fromisoformat(t_str)
+                start_d, end_d = min(f_str, t_str), max(f_str, t_str)
+                label = f'{start_d}_to_{end_d}'
+            except ValueError:
+                return send_html(self, page('Invalid Dates', '<div class="panel bad">Please provide valid From and To dates.</div>'), 400)
+
+        c = conn()
+        try:
+            branches = c.execute('SELECT * FROM branches ORDER BY id').fetchall()
+            bcode_by_id = {b['id']: b['code'] for b in branches}
+
+            if start_d and end_d:
+                pays = c.execute(
+                    'SELECT * FROM payments WHERE payment_date BETWEEN ? AND ? ORDER BY payment_date, id',
+                    (start_d, end_d)
+                ).fetchall()
+                exps = c.execute(
+                    'SELECT * FROM expenses WHERE expense_date BETWEEN ? AND ? ORDER BY expense_date, id',
+                    (start_d, end_d)
+                ).fetchall()
+                period_loans = c.execute(
+                    'SELECT * FROM loans WHERE start_date BETWEEN ? AND ? ORDER BY id',
+                    (start_d, end_d)
+                ).fetchall()
+
+                loan_ids = {l['id'] for l in period_loans} | {p['loan_id'] for p in pays}
+                all_loans = {l['id']: l for l in c.execute('SELECT * FROM loans ORDER BY id').fetchall()}
+                # Include parent loans for top-ups so parent references remain valid
+                queue = list(loan_ids)
+                while queue:
+                    curr = queue.pop()
+                    ln = all_loans.get(curr)
+                    if ln and ln['parent_loan_id'] and ln['parent_loan_id'] not in loan_ids:
+                        loan_ids.add(ln['parent_loan_id'])
+                        queue.append(ln['parent_loan_id'])
+
+                loans = [all_loans[lid] for lid in sorted(loan_ids) if lid in all_loans]
+                cust_ids = {l['customer_id'] for l in loans}
+                period_custs = c.execute(
+                    'SELECT id FROM customers WHERE substr(created_at,1,10) BETWEEN ? AND ?',
+                    (start_d, end_d)
+                ).fetchall()
+                cust_ids |= {r['id'] for r in period_custs}
+                if cust_ids:
+                    placeholders = ','.join('?' for _ in cust_ids)
+                    customers = c.execute(
+                        f'SELECT * FROM customers WHERE id IN ({placeholders}) ORDER BY id',
+                        tuple(cust_ids)
+                    ).fetchall()
+                else:
+                    customers = []
+            else:
+                customers = c.execute('SELECT * FROM customers ORDER BY id').fetchall()
+                loans = c.execute('SELECT * FROM loans ORDER BY id').fetchall()
+                pays = c.execute('SELECT * FROM payments ORDER BY payment_date, id').fetchall()
+                exps = c.execute('SELECT * FROM expenses ORDER BY expense_date, id').fetchall()
+        finally:
+            c.close()
+
+        cust_code = {cu['id']: (cu['legacy_code'] or f'CUST-{cu["id"]:05d}') for cu in customers}
+        loan_ref = {ln['id']: (ln['legacy_ref'] or f'LN-{ln["id"]:05d}') for ln in loans}
+
+        sheets = [
+            ('Branches', ['Branch_Code', 'Branch_Name', 'Address', 'Manager'], [
+                [b['code'], b['name'], b['address'] or '', b['manager'] or '']
+                for b in branches
+            ]),
+            ('Customers', ['Customer_Code', 'Customer_Name', 'Branch_Code', 'Mobile', 'WhatsApp', 'Address', 'Notes'], [
+                [
+                    cust_code[cu['id']],
+                    cu['name'],
+                    bcode_by_id.get(cu['branch_id'], 'MAIN'),
+                    cu['mobile'] or '',
+                    cu['whatsapp'] or '',
+                    cu['address'] or '',
+                    cu['notes'] or ''
+                ]
+                for cu in customers
+            ]),
+            ('Loans', [
+                'Loan_Ref', 'Customer_Code', 'Loan_Amount', 'Interest_Type', 'Interest_Rate',
+                'Total_Payable', 'Start_Date', 'Duration_Days', 'Frequency', 'Status',
+                'Loan_Type', 'Parent_Loan_Ref', 'Opening_Balance', 'New_Cash_Amount'
+            ], [
+                [
+                    loan_ref[ln['id']],
+                    cust_code.get(ln['customer_id'], f'CUST-{ln["customer_id"]:05d}'),
+                    ln['amount'],
+                    ln['interest_type'],
+                    ln['interest_rate'],
+                    ln['total_payable'],
+                    ln['start_date'],
+                    ln['duration_days'],
+                    ln['frequency'] or 'Daily',
+                    ln['status'] or 'ACTIVE',
+                    ln['loan_type'] or 'ORIGINAL',
+                    loan_ref.get(ln['parent_loan_id'], '') if ln['parent_loan_id'] else '',
+                    ln['opening_balance'] or 0,
+                    ln['new_cash_amount'] or 0
+                ]
+                for ln in loans
+            ]),
+            ('Collections', ['Payment_Ref', 'Loan_Ref', 'Payment_Date', 'Amount', 'Mode', 'Reference', 'Notes'], [
+                [
+                    p['legacy_ref'] or f'PAY-{p["id"]:05d}',
+                    loan_ref.get(p['loan_id'], f'LN-{p["loan_id"]:05d}'),
+                    p['payment_date'],
+                    p['amount'],
+                    p['mode'] or 'Cash',
+                    p['reference'] or '',
+                    p['notes'] or ''
+                ]
+                for p in pays
+            ]),
+            ('Expenses', ['Expense_Ref', 'Expense_Date', 'Branch_Code', 'Category', 'Amount', 'Mode', 'Description', 'Employee', 'Frequency'], [
+                [
+                    e['legacy_ref'] or f'EXP-{e["id"]:05d}',
+                    e['expense_date'],
+                    bcode_by_id.get(e['branch_id'], 'MAIN'),
+                    e['category'],
+                    e['amount'],
+                    e['mode'] or 'Cash',
+                    e['description'] or '',
+                    e['employee'] or '',
+                    e['frequency'] or 'One-time'
+                ]
+                for e in exps
+            ]),
+        ]
+
+        xlsx_bytes = build_xlsx_bytes(sheets)
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        filename = f'microloan_backup_{label}_{stamp}.xlsx'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+        self.send_header('Content-Length', str(len(xlsx_bytes)))
+        self.end_headers()
+        self.wfile.write(xlsx_bytes)
 
     def search(self,q):
         c=conn(); rows=c.execute('''SELECT l.id loan_id,c.name,c.mobile,l.loan_type,l.amount,l.total_payable,COALESCE(SUM(p.amount),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN payments p ON p.loan_id=l.id WHERE c.name LIKE ? OR c.mobile LIKE ? OR CAST(l.id AS TEXT)=? GROUP BY l.id ORDER BY l.id DESC''',(f'%{q}%',f'%{q}%',q)).fetchall(); c.close(); trs=''.join(f'<tr><td><a href="/loan/{r["loan_id"]}">#{r["loan_id"]}</a></td><td>{escape(r["name"])}</td><td>{escape(r["mobile"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["amount"])}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["total_payable"]-r["paid"])}</td></tr>' for r in rows); send_html(self,page('Search',f'<h1>Search: {escape(q)}</h1><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Mobile</th><th>Type</th><th>Amount</th><th>Total</th><th>Balance</th></tr>{trs or "<tr><td colspan=\"7\">No results.</td></tr>"}</table></div>'))
