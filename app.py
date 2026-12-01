@@ -285,13 +285,32 @@ nav a {
     font-weight: 600;
     padding: 9px 12px;
     border-radius: 7px;
-    transition: background 0.2s ease;
+    border: 1px solid transparent;
+    transition: background 0.18s ease, transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
-nav a:hover {
-    background: #ffffff26;
+nav a:hover,
+nav a:focus-visible {
+    background: #ffffff38;
+    border-color: #ffffff80;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px #00000033;
+    outline: none;
 }
 
+nav a.active {
+    background: #ffffff;
+    color: #102a43;
+    box-shadow: 0 2px 8px #0000002b;
+}
+
+.nav-dropdown a:hover,
+.nav-dropdown a:focus-visible {
+    background: #d9ecfa;
+    color: #0b2545;
+    font-weight: 700;
+    outline: none;
+}
 nav form {
     margin-left: auto;
 }
@@ -326,20 +345,16 @@ main {
     gap: 18px;
 }
 
-.cards {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 14px;
-}
-
 .card {
-    min-width: 0;
-    background: white;
-    padding: 18px;
-    border-radius: 10px;
-    box-shadow: 0 2px 10px #0001;
+    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    border: 1px solid transparent;
 }
 
+.card:hover {
+    transform: translateY(-3px);
+    border-color: #1976b8;
+    box-shadow: 0 8px 20px #102a4324;
+}
 .big {
     font-size: 26px;
     font-weight: bold;
@@ -377,6 +392,25 @@ button {
     border-radius: 6px;
     cursor: pointer;
     min-height: 42px;
+}
+
+button:hover,
+button:focus-visible,
+.linkbtn:hover,
+.linkbtn:focus-visible {
+    background: #12588a;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px #102a4330;
+    outline: none;
+}
+
+button.danger:hover,
+button.danger:focus-visible {
+    background: #9e1b1b;
+}
+
+tbody tr:hover {
+    background: #f0f7ff;
 }
 
 .linkbtn {
