@@ -44,6 +44,10 @@ HOST='0.0.0.0'
 PORT=int(os.environ.get('PORT',CONFIG['port']))
 LOG_DIR=os.path.join(DATA_DIR,'logs')
 BACKUP_DIR=os.path.join(DATA_DIR,'backups')
+DB_SYNC_PULL_URL = os.environ.get('DB_SYNC_PULL_URL', '').strip()
+DB_SYNC_PUSH_URL = os.environ.get('DB_SYNC_PUSH_URL', '').strip()
+DB_SYNC_TOKEN = os.environ.get('DB_SYNC_TOKEN', '').strip()
+_DB_PULLED_ONCE = False
 
 TEMPLATE_FILENAME = os.environ.get(
     'LEGACY_TEMPLATE_FILE',
@@ -95,8 +99,50 @@ def startup_backup():
     except Exception as e:
         log(f'Startup backup failed: {e}')
 
+def _sync_headers(extra=None):
+    headers = {}
+    if DB_SYNC_TOKEN:
+        headers['Authorization'] = f'Bearer {DB_SYNC_TOKEN}'
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def sync_pull_db():
+    global _DB_PULLED_ONCE
+    if _DB_PULLED_ONCE or not DB_SYNC_PULL_URL:
+        return
+    _DB_PULLED_ONCE = True
+    try:
+        req = urllib.request.Request(DB_SYNC_PULL_URL, headers=_sync_headers(), method='GET')
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = resp.read()
+        if data and data[:15] == b'SQLite format 3':
+            os.makedirs(os.path.dirname(DB), exist_ok=True)
+            with open(DB, 'wb') as f:
+                f.write(data)
+    except Exception:
+        pass
+
+def sync_push_db():
+    if not DB_SYNC_PUSH_URL or not os.path.exists(DB):
+        return
+    try:
+        with open(DB, 'rb') as f:
+            data = f.read()
+        req = urllib.request.Request(
+            DB_SYNC_PUSH_URL,
+            data=data,
+            headers=_sync_headers({'Content-Type': 'application/octet-stream'}),
+            method='PUT',
+        )
+        with urllib.request.urlopen(req, timeout=8):
+            pass
+    except Exception:
+        pass
 
 def conn():
+    sync_pull_db()
     os.makedirs(os.path.dirname(DB),exist_ok=True)
     c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
 
