@@ -368,6 +368,61 @@ main {
     border-color: #1976b8;
     box-shadow: 0 8px 20px #102a4324;
 }
+
+.chart-box {
+    display: grid;
+    grid-template-columns: 220px 1fr;
+    gap: 20px;
+    align-items: center;
+}
+.chart-kpi {
+    background: #f0f7ff;
+    border-left: 4px solid #1976b8;
+    padding: 16px;
+    border-radius: 8px;
+}
+.chart-kpi small {
+    display: block;
+    color: #486581;
+    font-weight: 600;
+}
+.chart-kpi .num {
+    font-size: 32px;
+    font-weight: 800;
+    color: #102a43;
+    margin-top: 4px;
+}
+.bar-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+.bar-row-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 5px;
+    color: #18212b;
+}
+.bar-track {
+    width: 100%;
+    height: 14px;
+    background: #e6ecf2;
+    border-radius: 999px;
+    overflow: hidden;
+}
+.bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.35s ease;
+}
+@media (max-width: 700px) {
+    .chart-box {
+        grid-template-columns: 1fr;
+    }
+}
+
 .big {
     font-size: 26px;
     font-weight: bold;
@@ -1039,7 +1094,37 @@ class Handler(BaseHTTPRequestHandler):
         cards=[('Total Amount to Collect',fmt(outstanding),f'/outstanding{qs}'),('Today Expected',fmt(expected),f'/collections{qs}'),('Today Collected',fmt(collected),f'/collections{qs}'),('Today Shortfall',fmt(shortfall),f'/collections{qs}'),('Collection %',f'{pct:.1f}%',f'/collections{qs}'),('3-Day Red Flags',str(flags3),f'/flags/3day{qs}'),('10-Day Monthly Flags',str(flags10),f'/flags/10day{qs}'),('Today Expenses',fmt(exp_today),f'/expenses{qs}')]
         html=''.join(f'<div class="card"><small>{lab}</small><div class="big">{val}</div><a href="{link}">Open</a></div>' for lab,val,link in cards)
         trs=''.join(f'<tr><td>#{r["loan_id"]}</td><td>{escape(r["name"])}</td><td>{r["due_date"]}</td><td>{fmt(r["expected"])}</td><td>{fmt(r["paid"])}</td><td><a class="linkbtn" href="/loan/{r["loan_id"]}">View</a></td></tr>' for r in rows) or '<tr><td colspan="6">No collection due today.</td></tr>'
-        body='<h1>Dashboard — '+escape(bname)+'</h1><div class="cards">'+html+'</div><div class="panel"><b>Active loans:</b> '+str(active)+' &nbsp; <b>Total disbursed:</b> '+fmt(disb)+' &nbsp; <b>Total collected:</b> '+fmt(allcol)+' &nbsp; <b>Month expenses:</b> '+fmt(exp_month)+' &nbsp; <b>Net today:</b> '+fmt(collected-exp_today)+'</div><div class="panel"><h2>Today&#39;s Expected Collection vs Actual</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Due Date</th><th>Expected</th><th>Allocated Paid</th><th></th></tr>'+trs+'</table></div></div><div class="panel"><h2>Legacy Data Migration</h2><p>Load existing customers, loans, historical collections and expenses from Excel.</p><a class="linkbtn" href="/legacy-import">Open Legacy Load</a> &nbsp; <a href="/legacy_template.xlsx">Download Excel Template</a></div>'
+        net_today = money(collected - exp_today)
+        max_metric = max(money(disb), money(allcol), money(exp_month), abs(net_today), 1.0)
+        bars_data = [
+            ('Total Disbursed', fmt(disb), min(100, round(money(disb) / max_metric * 100, 1)), '#1976b8'),
+            ('Total Collected', fmt(allcol), min(100, round(money(allcol) / max_metric * 100, 1)), '#2e7d32'),
+            ('Month Expenses', fmt(exp_month), min(100, round(money(exp_month) / max_metric * 100, 1)), '#ed6c02'),
+            ('Net Today', fmt(net_today), min(100, round(abs(net_today) / max_metric * 100, 1)), '#2e7d32' if net_today >= 0 else '#c62828'),
+        ]
+        bars_html = ''.join(
+            f'<div class="bar-item">'
+            f'<div class="bar-row-head"><span>{label}</span><span>{val_str}</span></div>'
+            f'<div class="bar-track"><div class="bar-fill" style="width:{pct_w}%;background:{color};"></div></div>'
+            f'</div>'
+            for label, val_str, pct_w, color in bars_data
+        )
+        overview_panel = (
+            f'<div class="panel">'
+            f'<h2>Portfolio &amp; Cashflow Overview</h2>'
+            f'<div class="chart-box">'
+            f'<div class="chart-kpi"><small>Active Loans</small><div class="num">{active}</div><span class="muted">Currently running accounts</span></div>'
+            f'<div class="bar-list">{bars_html}</div>'
+            f'</div>'
+            f'</div>'
+        )
+        body = (
+            '<h1>Dashboard — ' + escape(bname) + '</h1>'
+            '<div class="cards">' + html + '</div>'
+            + overview_panel +
+            '<div class="panel"><h2>Today&#39;s Expected Collection vs Actual</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Due Date</th><th>Expected</th><th>Allocated Paid</th><th></th></tr>' + trs + '</table></div></div>'
+            '<div class="panel"><h2>Legacy Data Migration</h2><p>Load existing customers, loans, historical collections and expenses from Excel.</p><a class="linkbtn" href="/legacy-import">Open Legacy Load</a> &nbsp; <a href="/legacy_template.xlsx">Download Excel Template</a></div>'
+        )
         send_html(self,page('Dashboard',body,bid))
 
     def branches(self):
