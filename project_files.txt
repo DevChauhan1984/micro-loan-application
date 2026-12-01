@@ -1,0 +1,19 @@
+total 106
+drwxr-xr-x 1 Jayash Chauhan 197121     0 Nov  6 19:54 ./
+drwxr-xr-x 1 Jayash Chauhan 197121     0 Oct  2 16:50 ../
+drwxr-xr-x 1 Jayash Chauhan 197121     0 Nov  6 19:39 .git/
+-rw-r--r-- 1 Jayash Chauhan 197121   353 Nov  6 19:34 .gitignore
+-rw-r--r-- 1 Jayash Chauhan 197121   463 Oct  2 16:50 BRANCH_PC_SETUP.txt
+-rw-r--r-- 1 Jayash Chauhan 197121  1274 Oct  2 16:50 GO_LIVE_CHECKLIST.txt
+-rw-r--r-- 1 Jayash Chauhan 197121  9837 Oct  2 16:50 MicroLoanManager_Legacy_Load_Template.xlsx
+-rw-r--r-- 1 Jayash Chauhan 197121  2673 Oct  2 16:50 README_Production.txt
+drwxr-xr-x 1 Jayash Chauhan 197121     0 Nov  6 19:51 __pycache__/
+-rw-r--r-- 1 Jayash Chauhan 197121   375 Oct  2 16:50 allow_firewall_private.bat
+-rw-r--r-- 1 Jayash Chauhan 197121 66781 Oct  2 16:50 app.py
+drwxr-xr-x 1 Jayash Chauhan 197121     0 Oct  3 00:37 backups/
+-rw-r--r-- 1 Jayash Chauhan 197121   127 Oct  2 16:50 config.json
+drwxr-xr-x 1 Jayash Chauhan 197121     0 Oct  3 00:37 data/
+drwxr-xr-x 1 Jayash Chauhan 197121     0 Oct  2 16:57 logs/
+-rw-r--r-- 1 Jayash Chauhan 197121    42 Oct  2 16:50 open_local.bat
+-rw-r--r-- 1 Jayash Chauhan 197121     0 Nov  6 19:54 project_files.txt
+-rw-r--r-- 1 Jayash Chauhan 197121   300 Oct  2 16:50 run_server.bat

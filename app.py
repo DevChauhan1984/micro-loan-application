@@ -45,6 +45,30 @@ PORT=int(os.environ.get('PORT',CONFIG['port']))
 LOG_DIR=os.path.join(DATA_DIR,'logs')
 BACKUP_DIR=os.path.join(DATA_DIR,'backups')
 
+TEMPLATE_FILENAME = os.environ.get(
+    'LEGACY_TEMPLATE_FILE',
+    'MicroLoanManager_Legacy_Load_Template.xlsx'
+)
+
+
+def resolve_legacy_template_path():
+    custom_path = os.environ.get('LEGACY_TEMPLATE_PATH', '').strip()
+    candidates = []
+    if custom_path:
+        candidates.append(
+            custom_path if os.path.isabs(custom_path) else os.path.join(BASE, custom_path)
+        )
+    if os.path.isabs(TEMPLATE_FILENAME):
+        candidates.append(TEMPLATE_FILENAME)
+    else:
+        candidates.append(os.path.join(BASE, TEMPLATE_FILENAME))
+        candidates.append(os.path.join(DATA_DIR, TEMPLATE_FILENAME))
+
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
 def log(message):
     os.makedirs(LOG_DIR,exist_ok=True)
     stamp=datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -1068,9 +1092,24 @@ class Handler(BaseHTTPRequestHandler):
         c=conn(); rows=c.execute('SELECT * FROM audit_log ORDER BY id DESC LIMIT 300').fetchall(); c.close(); trs=''.join(f'<tr><td>{r["created_at"]}</td><td>{r["action"]}</td><td>{r["entity"]}</td><td>{r["entity_id"] or ""}</td><td>{escape(r["details"] or "")}</td></tr>' for r in rows); send_html(self,page('Audit',f'<h1>Audit Log</h1><div class="panel"><table><tr><th>Time</th><th>Action</th><th>Entity</th><th>ID</th><th>Details</th></tr>{trs}</table></div>'))
 
     def legacy_template(self):
-        fp=os.path.join(BASE,'MicroLoanManager_Legacy_Load_Template.xlsx')
-        if not os.path.exists(fp): return send_html(self,page('Template Missing','<div class="panel bad">The Excel template is missing from the application folder.</div>'),404)
-        data=open(fp,'rb').read(); self.send_response(200); self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); self.send_header('Content-Disposition','attachment; filename="MicroLoanManager_Legacy_Load_Template.xlsx"'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+        fp = resolve_legacy_template_path()
+        if not fp:
+            msg = (
+                f'Template file not found. Place <b>{escape(os.path.basename(TEMPLATE_FILENAME))}</b> '
+                f'in <code>{escape(BASE)}</code> or set <code>LEGACY_TEMPLATE_PATH</code>.'
+            )
+            return send_html(self, page('Template Missing', f'<div class="panel bad">{msg}</div>'), 404)
+
+        with open(fp, 'rb') as f:
+            data = f.read()
+
+        download_name = os.path.basename(fp).replace('"', '')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        self.send_header('Content-Disposition', f'attachment; filename="{download_name}"')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def legacy_import_page(self, result=None):
         msg=''
