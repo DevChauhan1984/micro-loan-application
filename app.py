@@ -367,7 +367,12 @@ def init_db():
     admin_pass = os.environ.get("APP_ADMIN_PASS", "ChangeMe@123")
     staff_user = os.environ.get("APP_STAFF_USER", "staff")
     staff_pass = os.environ.get("APP_STAFF_PASS", "Staff@123")
-    if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+    row = c.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+    try:
+        user_count = row["cnt"]
+    except Exception:
+        user_count = row[0]
+    if user_count == 0:
         c.execute(
             "INSERT INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
             (admin_user, hash_password(admin_pass), "admin", main),
@@ -376,6 +381,7 @@ def init_db():
             "INSERT INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
             (staff_user, hash_password(staff_pass), "staff", main),
         )
+
     c.commit(); c.close()
 
 def audit(c,action,entity,eid,details): c.execute('INSERT INTO audit_log(action,entity,entity_id,details) VALUES(?,?,?,?)',(action,entity,eid,details))
