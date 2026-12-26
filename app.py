@@ -306,6 +306,24 @@ def get_active_branches():
 
 def money(v): return round(float(v or 0),2)
 
+def seed_default_users(c):
+    existing = c.execute("SELECT COUNT(*) x FROM users").fetchone()["x"]
+    if existing:
+        return
+    admin_user = (os.getenv("APP_ADMIN_USER") or "admin").strip()
+    admin_pass = os.getenv("APP_ADMIN_PASS") or "ChangeMe@123"
+    staff_user = (os.getenv("APP_STAFF_USER") or "staff").strip()
+    staff_pass = os.getenv("APP_STAFF_PASS") or "Staff@123"
+    main_id = c.execute("SELECT id FROM branches WHERE code='MAIN'").fetchone()["id"]
+    c.execute(
+        "INSERT OR IGNORE INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
+        (admin_user, hash_password(admin_pass), "admin", None),
+    )
+    c.execute(
+        "INSERT OR IGNORE INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
+        (staff_user, hash_password(staff_pass), "staff", main_id),
+    )
+
 def init_db():
     c=conn(); c.executescript('''
     CREATE TABLE IF NOT EXISTS branches(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL UNIQUE,name TEXT NOT NULL,address TEXT,manager TEXT,active INTEGER DEFAULT 1,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -336,6 +354,45 @@ def seed():
     # Production edition intentionally starts with an empty database.
     return
 
+SESSION_COOKIE = "ml_session"
+SESSION_TTL_HOURS = 12
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+    return f"scrypt${salt}${dk.hex()}"
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        scheme, salt, digest_hex = stored.split("$", 2)
+        if scheme != "scrypt":
+            return False
+        dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+        return hmac.compare_digest(dk.hex(), digest_hex)
+    except Exception:
+        return False
+
+def get_cookie(handler, name: str) -> str:
+    raw = handler.headers.get("Cookie", "")
+    if not raw:
+        return ""
+    jar = cookies.SimpleCookie()
+    try:
+        jar.load(raw)
+    except cookies.CookieError:
+        return ""
+    morsel = jar.get(name)
+    return morsel.value if morsel else ""
+
+def set_session_cookie(handler, token: str, max_age: int):
+    secure = "; Secure" if (os.environ.get("VERCEL") or handler.headers.get("X-Forwarded-Proto") == "https") else ""
+    val = f"{SESSION_COOKIE}={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}"
+    handler.send_header("Set-Cookie", val)
+
+def clear_session_cookie(handler):
+    secure = "; Secure" if (os.environ.get("VERCEL") or handler.headers.get("X-Forwarded-Proto") == "https") else ""
+    handler.send_header("Set-Cookie", f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}")
+
 def calc_total(amount,itype,rate,supplied):
     amount=money(amount); rate=money(rate)
     if itype=='Flat Interest': return money(amount+rate)
@@ -357,35 +414,44 @@ def delete_form_html(entity, row_id, return_to, label='Delete', confirm_msg='Del
         f'</form>'
     )
 
-def page(title,body,branch=''):
-    c=conn(); brs=c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall(); c.close()
-    opts='<option value="">All Branches</option>'+''.join(f'<option value="{r["id"]}" {"selected" if str(r["id"])==str(branch) else ""}>{escape(r["code"])} — {escape(r["name"])}</option>' for r in brs)
-    nav = f'''
-    <nav>
-        <b class="nav-brand">MicroLoan Manager V1.5</b>
+def page(title, body, branch='', user=None, show_nav=True):
+    nav = ''
+    if show_nav:
+        c = conn()
+        brs = c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()
+        c.close()
+        opts = '<option value="">All Branches</option>' + ''.join(
+            f'<option value="{r["id"]}" {"selected" if str(r["id"])==str(branch) else ""}>{escape(r["code"])} — {escape(r["name"])}</option>'
+            for r in brs
+        )
+        role_badge = f'<span>{escape(user["username"])} ({escape(user["role"])})</span><form method="post" action="/logout" style="display:inline;"><button type="submit">Logout</button></form>' if user else ''
+        nav = f'''
+        <nav>
+            <b class="nav-brand">MicroLoan Manager V1.5</b>
 
-        <div class="nav-links">
-            <a href="/">Dashboard</a>
-            <a href="/branches">Branches</a>
-            <a href="/customers">Customers</a>
-            <a href="/loans">Loans</a>
-            <a href="/topups">Top-Ups</a>
-            <a href="/collections">Collections</a>
-            <a href="/outstanding">Outstanding</a>
-            <a href="/expenses">Expenses</a>
-            <a href="/reports">Reports</a>
-            <a href="/audit">Audit</a>
-            <a href="/backup">Backup</a>
-            <a href="/legacy-import">Legacy Load</a>
-        </div>
+            <div class="nav-links">
+                <a href="/">Dashboard</a>
+                <a href="/branches">Branches</a>
+                <a href="/customers">Customers</a>
+                <a href="/loans">Loans</a>
+                <a href="/topups">Top-Ups</a>
+                <a href="/collections">Collections</a>
+                <a href="/outstanding">Outstanding</a>
+                <a href="/expenses">Expenses</a>
+                <a href="/reports">Reports</a>
+                <a href="/audit">Audit</a>
+                <a href="/backup">Backup</a>
+                <a href="/legacy-import">Legacy Load</a>
+            </div>
 
-        <form class="nav-search" action="/search" method="get">
-            <input name="q" placeholder="Search customers / loans">
-            <button type="submit">Search</button>
-        </form>
+            <form class="nav-search" action="/search" method="get">
+                <input name="q" placeholder="Search customers / loans">
+                <button type="submit">Search</button>
+            </form>
 
-        <form class="nav-branch" action="" method="get">
-            <b>Branch</b>
+            <form class="nav-branch" action="" method="get">
+                <b>Branch</b>
+
             <select name="branch" onchange="this.form.submit()">
                 {opts}
             </select>
@@ -1302,6 +1368,84 @@ def branch_name(c,bid):
 
 def branch_clause(alias,bid):
     return f' AND {alias}.branch_id={int(bid)}' if bid else ''
+
+ADMIN_ONLY_GET = {"/audit", "/backup", "/backup/download.db", "/backup/download.xlsx", "/branches"}
+ADMIN_ONLY_POST = {"/branches", "/delete"}
+
+def current_user(handler):
+    token = get_cookie(handler, SESSION_COOKIE)
+    if not token:
+        return None
+    now_iso = datetime.utcnow().isoformat(timespec="seconds")
+    c = conn()
+    try:
+        row = c.execute(
+            """
+            SELECT u.id, u.username, u.role, u.branch_id, u.active
+            FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token = ? AND s.expires_at > ? AND u.active = 1
+            """,
+            (token, now_iso),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        c.close()
+
+def show_login(handler, error=""):
+    err_html = f'<div class="panel bad">{escape(error)}</div>' if error else ""
+    body = f"""
+    <div class="panel" style="max-width:420px;margin:48px auto;">
+      <h1>Sign In</h1>
+      {err_html}
+      <form method="post" action="/login">
+        <label>Username</label>
+        <input name="username" required autocomplete="username">
+        <label>Password</label>
+        <input type="password" name="password" required autocomplete="current-password">
+        <button type="submit">Login</button>
+      </form>
+    </div>
+    """
+    send_html(handler, page("Login", body, show_nav=False))
+
+def handle_login(handler, d):
+    username = (d.get("username") or "").strip()
+    password = d.get("password") or ""
+    c = conn()
+    try:
+        user = c.execute(
+            "SELECT id, username, password_hash, role, branch_id, active FROM users WHERE username=?",
+            (username,),
+        ).fetchone()
+        if not user or not user["active"] or not verify_password(password, user["password_hash"]):
+            show_login(handler, "Invalid username or password.")
+            return
+        token = secrets.token_urlsafe(32)
+        expires = (datetime.utcnow() + timedelta(hours=SESSION_TTL_HOURS)).isoformat(timespec="seconds")
+        c.execute("INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)", (token, user["id"], expires))
+        audit(c, "LOGIN", "user", user["id"], f"role={user['role']}")
+        c.commit()
+    finally:
+        c.close()
+    handler.send_response(303)
+    set_session_cookie(handler, token, SESSION_TTL_HOURS * 3600)
+    handler.send_header("Location", "/")
+    handler.end_headers()
+
+def handle_logout(handler):
+    token = get_cookie(handler, SESSION_COOKIE)
+    if token:
+        c = conn()
+        try:
+            c.execute("DELETE FROM sessions WHERE token=?", (token,))
+            c.commit()
+        finally:
+            c.close()
+    handler.send_response(303)
+    clear_session_cookie(handler)
+    handler.send_header("Location", "/login")
+    handler.end_headers()
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
