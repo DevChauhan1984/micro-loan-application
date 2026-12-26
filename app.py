@@ -326,6 +326,18 @@ def calc_total(amount,itype,rate,supplied):
 def parse_amount(d,k): return float(d.get(k) or 0)
 def fmt(v): return f'₹{money(v):,.2f}'
 
+def delete_form_html(entity, row_id, return_to, label='Delete', confirm_msg='Delete this record?'):
+    safe_confirm = confirm_msg.replace("'", "\\'")
+    return (
+        f'<form method="post" action="/delete" style="display:inline" '
+        f'onsubmit="return confirm(\'{safe_confirm}\');">'
+        f'<input type="hidden" name="entity" value="{escape(entity)}">'
+        f'<input type="hidden" name="id" value="{int(row_id)}">'
+        f'<input type="hidden" name="return_to" value="{escape(return_to)}">'
+        f'<button type="submit" class="btn-danger">{escape(label)}</button>'
+        f'</form>'
+    )
+
 def page(title,body,branch=''):
     c=conn(); brs=c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall(); c.close()
     opts='<option value="">All Branches</option>'+''.join(f'<option value="{r["id"]}" {"selected" if str(r["id"])==str(branch) else ""}>{escape(r["code"])} — {escape(r["name"])}</option>' for r in brs)
@@ -1156,6 +1168,67 @@ def rebuild_schedule_paid(c, loan_id):
         for sid, val in paid_by_id.items():
             c.execute('UPDATE schedules SET paid=? WHERE id=?', (val, sid))
 
+def delete_entity(c, entity, row_id):
+    row_id = int(row_id)
+    if entity == 'payment':
+        pay = c.execute('SELECT id, loan_id, amount FROM payments WHERE id=?', (row_id,)).fetchone()
+        if not pay:
+            return False, 'Payment not found.'
+        loan_id = pay['loan_id']
+        if isinstance(c, TursoConn):
+            c.execute_batch([('DELETE FROM payments WHERE id=?', (row_id,))])
+        else:
+            c.execute('DELETE FROM payments WHERE id=?', (row_id,))
+        rebuild_schedule_paid(c, loan_id)
+        audit(c, 'DELETE', 'PAYMENT', row_id, f'loan_id={loan_id};amount={pay["amount"]}')
+        return True, 'Payment deleted and schedule recalculated.'
+
+    if entity == 'loan':
+        loan = c.execute('SELECT id, legacy_ref FROM loans WHERE id=?', (row_id,)).fetchone()
+        if not loan:
+            return False, 'Loan not found.'
+        stmts = [
+            ('DELETE FROM schedules WHERE loan_id=?', (row_id,)),
+            ('DELETE FROM payments WHERE loan_id=?', (row_id,)),
+            ('DELETE FROM loans WHERE id=?', (row_id,)),
+        ]
+        if isinstance(c, TursoConn):
+            c.execute_batch(stmts)
+        else:
+            for sql, params in stmts:
+                c.execute(sql, params)
+        audit(c, 'DELETE', 'LOAN', row_id, f'legacy_ref={loan["legacy_ref"]}')
+        return True, 'Loan and its schedule/payments deleted.'
+
+    if entity == 'customer':
+        has_loans = c.execute('SELECT 1 FROM loans WHERE customer_id=? LIMIT 1', (row_id,)).fetchone()
+        if has_loans:
+            return False, 'Cannot delete customer with existing loans.'
+        stmts = [
+            ('DELETE FROM payments WHERE customer_id=?', (row_id,)),
+            ('DELETE FROM customers WHERE id=?', (row_id,)),
+        ]
+        if isinstance(c, TursoConn):
+            c.execute_batch(stmts)
+        else:
+            for sql, params in stmts:
+                c.execute(sql, params)
+        audit(c, 'DELETE', 'CUSTOMER', row_id, '')
+        return True, 'Customer deleted.'
+
+    if entity == 'branch':
+        blocked = (
+            c.execute('SELECT 1 FROM customers WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
+            or c.execute('SELECT 1 FROM loans WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
+        )
+        if blocked:
+            return False, 'Cannot delete branch while customers or loans reference it.'
+        c.execute('DELETE FROM branches WHERE id=?', (row_id,))
+        audit(c, 'DELETE', 'BRANCH', row_id, '')
+        return True, 'Branch deleted.'
+
+    return False, 'Unknown delete target.'
+
 def import_legacy(data_bytes):
     data=read_xlsx(data_bytes); c=conn(); rows,errors=validate_legacy(data,c)
     if errors: c.close(); return False,errors,{k:len(v) for k,v in rows.items()}
@@ -1237,6 +1310,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/collections': return self.add_payment(d)
             if path=='/topups': return self.add_topup(d)
             if path=='/expenses': return self.add_expense(d)
+            if path == '/delete': return self.delete_record(d)
             redirect(self,'/')
         except Exception as e: send_html(self,page('Error',f'<div class="panel bad"><h1>Application error</h1><pre>{escape(str(e))}</pre></div>'),500)
 
@@ -1783,6 +1857,28 @@ class Handler(BaseHTTPRequestHandler):
         if kind=='payments': rows=c.execute('SELECT p.id,p.payment_date,c.name,p.loan_id,p.amount,p.mode,p.reference,p.notes FROM payments p JOIN customers c ON c.id=p.customer_id ORDER BY p.payment_date,p.id').fetchall(); w.writerow(['id','payment_date','name','loan_id','amount','mode','reference','notes']); [w.writerow(tuple(r)) for r in rows]; name='payments.csv'
         else: rows=c.execute('SELECT id,expense_date,category,amount,mode,description,employee,frequency FROM expenses ORDER BY expense_date,id').fetchall(); w.writerow(['id','expense_date','category','amount','mode','description','employee','frequency']); [w.writerow(tuple(r)) for r in rows]; name='expenses.csv'
         c.close(); data=out.getvalue().encode(); self.send_response(200); self.send_header('Content-Type','text/csv'); self.send_header('Content-Disposition',f'attachment; filename="{name}"'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+   
+    def delete_record(self, d):
+        entity = (d.get('entity') or '').strip()
+        raw_id = (d.get('id') or '').strip()
+        return_to = (d.get('return_to') or '/').strip()
+        allowed_returns = {'/branches', '/customers', '/loans', '/collections', '/'}
+        if return_to not in allowed_returns:
+            return_to = '/'
+
+        try:
+            row_id = int(raw_id)
+        except ValueError:
+            return redirect(self, return_to)
+
+        c = conn()
+        try:
+            ok, _msg = delete_entity(c, entity, row_id)
+            if ok:
+                c.commit()
+        finally:
+            c.close()
+        return redirect(self, return_to)
 
 # Initialize database when the application is imported by Vercel
 if os.environ.get('VERCEL'):
