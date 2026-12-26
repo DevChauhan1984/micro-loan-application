@@ -1,4 +1,4 @@
-import os, json, sqlite3, csv, io, shutil, webbrowser, zipfile, urllib.request, xml.etree.ElementTree as ET
+import os, json, sqlite3, csv, io, shutil, webbrowser, zipfile, urllib.request, hashlib, hmac, secrets, xml.etree.ElementTree as ET
 TURSO_DATABASE_URL = os.getenv("TURSO_DATABASE_URL", "").strip()
 TURSO_AUTH_TOKEN = os.getenv("TURSO_AUTH_TOKEN", "").strip()
 from pathlib import Path
