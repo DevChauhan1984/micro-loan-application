@@ -284,6 +284,25 @@ def conn():
     c.row_factory = sqlite3.Row
     return c
 
+_BRANCH_CACHE = {'ts': 0.0, 'rows': None}
+BRANCH_CACHE_TTL = 15.0
+
+def invalidate_branch_cache():
+    _BRANCH_CACHE['ts'] = 0.0
+    _BRANCH_CACHE['rows'] = None
+
+def get_active_branches():
+    now = time.monotonic()
+    if _BRANCH_CACHE['rows'] is not None and (now - _BRANCH_CACHE['ts']) < BRANCH_CACHE_TTL:
+        return _BRANCH_CACHE['rows']
+    c = conn()
+    try:
+        rows = [tuple(r) for r in c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()]
+    finally:
+        c.close()
+    _BRANCH_CACHE['ts'] = now
+    _BRANCH_CACHE['rows'] = rows
+    return rows
 
 def money(v): return round(float(v or 0),2)
 
@@ -923,21 +942,24 @@ def arrears_info(c,loan,today=None):
     today=date.fromisoformat(today) if isinstance(today,str) else (today or date.today())
     sched=c.execute('SELECT due_date,expected FROM schedules WHERE loan_id=? AND due_date<=? ORDER BY due_date',(loan['id'],today.isoformat())).fetchall()
     pays=c.execute('SELECT payment_date,amount FROM payments WHERE loan_id=? AND payment_date<=? ORDER BY payment_date,id',(loan['id'],today.isoformat())).fetchall()
-    cum=0; pi=0; streak=0; maxstreak=0; missed_month=0; month=today.strftime('%Y-%m')
+    cum = 0.0; paid_cum = 0.0; pi = 0
+    streak = 0; maxstreak = 0; missed_month = 0; month = today.strftime('%Y-%m')
     for s in sched:
-        cum+=float(s['expected'])
-        while pi<len(pays) and pays[pi]['payment_date']<=s['due_date']:
-            # cumulative account-level payment through this due date
-            # advance/late behavior is intentionally evaluated at end of day
-            pi+=1
-        paid=sum(float(p['amount']) for p in pays if p['payment_date']<=s['due_date'])
-        behind=cum-paid>0.005
-        if behind: streak+=1
-        else: streak=0
-        maxstreak=max(maxstreak,streak)
-        if s['due_date'].startswith(month) and behind: missed_month+=1
-    return maxstreak,missed_month
-
+        cum += float(s['expected'])
+        due = s['due_date']
+        while pi < len(pays) and pays[pi]['payment_date'] <= due:
+            paid_cum += float(pays[pi]['amount'])
+            pi += 1
+        behind = (cum - paid_cum) > 0.005
+        if behind:
+            streak += 1
+        else:
+            streak = 0
+        if streak > maxstreak:
+            maxstreak = streak
+        if due.startswith(month) and behind:
+            missed_month += 1
+    return maxstreak, missed_month
 
 XLSX_NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 REL_NS='{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
