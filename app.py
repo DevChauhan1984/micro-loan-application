@@ -332,7 +332,24 @@ def init_db():
     CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY AUTOINCREMENT,loan_id INTEGER NOT NULL,due_date TEXT NOT NULL,expected REAL NOT NULL,paid REAL DEFAULT 0,FOREIGN KEY(loan_id) REFERENCES loans(id));
     CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY AUTOINCREMENT,loan_id INTEGER NOT NULL,customer_id INTEGER NOT NULL,branch_id INTEGER,payment_date TEXT NOT NULL,amount REAL NOT NULL,mode TEXT DEFAULT 'Cash',reference TEXT,notes TEXT,legacy_ref TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(loan_id) REFERENCES loans(id),FOREIGN KEY(customer_id) REFERENCES customers(id),FOREIGN KEY(branch_id) REFERENCES branches(id));
     CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,branch_id INTEGER,expense_date TEXT NOT NULL,category TEXT NOT NULL,amount REAL NOT NULL,mode TEXT DEFAULT 'Cash',description TEXT,employee TEXT,frequency TEXT DEFAULT 'One-time',legacy_ref TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(branch_id) REFERENCES branches(id));
-    CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,action TEXT NOT NULL,entity TEXT NOT NULL,entity_id INTEGER,details TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+       CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,action TEXT NOT NULL,entity TEXT NOT NULL,entity_id INTEGER,details TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS users(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'staff',
+        branch_id INTEGER,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(branch_id) REFERENCES branches(id)
+    );
+    CREATE TABLE IF NOT EXISTS sessions(
+        token TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(user_id) REFERENCES users(id)
+    );
     ''')
     def addcol(table,name,typ):
         cols={r['name'] for r in c.execute(f'PRAGMA table_info({table})').fetchall()}
@@ -346,6 +363,19 @@ def init_db():
     c.execute('UPDATE loans SET branch_id=(SELECT branch_id FROM customers WHERE customers.id=loans.customer_id) WHERE branch_id IS NULL')
     c.execute('UPDATE payments SET branch_id=(SELECT branch_id FROM loans WHERE loans.id=payments.loan_id) WHERE branch_id IS NULL')
     c.execute('UPDATE expenses SET branch_id=? WHERE branch_id IS NULL',(main,))
+    admin_user = os.environ.get("APP_ADMIN_USER", "admin")
+    admin_pass = os.environ.get("APP_ADMIN_PASS", "ChangeMe@123")
+    staff_user = os.environ.get("APP_STAFF_USER", "staff")
+    staff_pass = os.environ.get("APP_STAFF_PASS", "Staff@123")
+    if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+        c.execute(
+            "INSERT INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
+            (admin_user, hash_password(admin_pass), "admin", main),
+        )
+        c.execute(
+            "INSERT INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
+            (staff_user, hash_password(staff_pass), "staff", main),
+        )
     c.commit(); c.close()
 
 def audit(c,action,entity,eid,details): c.execute('INSERT INTO audit_log(action,entity,entity_id,details) VALUES(?,?,?,?)',(action,entity,eid,details))
