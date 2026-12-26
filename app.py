@@ -1,4 +1,6 @@
 import os, json, sqlite3, csv, io, shutil, webbrowser, zipfile, urllib.request, xml.etree.ElementTree as ET
+TURSO_DATABASE_URL = os.getenv("TURSO_DATABASE_URL", "").strip()
+TURSO_AUTH_TOKEN = os.getenv("TURSO_AUTH_TOKEN", "").strip()
 from pathlib import Path
 from email import policy
 from email.parser import BytesParser
@@ -142,8 +144,10 @@ def sync_push_db():
         pass
 
 def conn():
-    if TURSO_DATABASE_URL and TURSO_AUTH_TOKEN:
-        return TursoConn(TURSO_DATABASE_URL, TURSO_AUTH_TOKEN)
+    url = (TURSO_DATABASE_URL or os.getenv("TURSO_DATABASE_URL", "")).strip()
+    token = (TURSO_AUTH_TOKEN or os.getenv("TURSO_AUTH_TOKEN", "")).strip()
+    if url and token:
+        return TursoConn(url, token)
     sync_pull_db()
     os.makedirs(os.path.dirname(DB), exist_ok=True)
     c = sqlite3.connect(DB)
