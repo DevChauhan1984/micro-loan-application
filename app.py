@@ -1366,8 +1366,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def branches(self):
         c=conn(); rows=c.execute('SELECT * FROM branches ORDER BY name').fetchall(); c.close()
-        trs=''.join(f'<tr><td>{escape(r["code"])}</td><td>{escape(r["name"])}</td><td>{escape(r["address"] or "")}</td><td>{escape(r["manager"] or "")}</td><td>{"Active" if r["active"] else "Inactive"}</td></tr>' for r in rows)
-        body=f'<h1>Branch Master</h1><div class="panel"><p>Create and maintain branch master data.</p><form method="post" action="/branches" class="grid"><div><label>Branch Code*</label><input name="code" required></div><div><label>Branch Name*</label><input name="name" required></div><div><label>Address</label><input name="address"><label>Manager</label><input name="manager"><label>&nbsp;</label><button>Add Branch</button></div></form></div><div class="panel"><table><tr><th>Code</th><th>Name</th><th>Address</th><th>Manager</th><th>Status</th></tr>{trs}</table></div>'
+        trs=''.join(f'<tr><td>{escape(r["code"])}</td><td>{escape(r["name"])}</td><td>{escape(r["address"] or "")}</td><td>{escape(r["manager"] or "")}</td><td>{"Active" if r["active"] else "Inactive"}</td><td>{delete_form_html("branch", r["id"], "/branches", label="Delete", confirm_msg="Delete this branch? Blocked if customers or loans reference it.")}</td></tr>' for r in rows)
+        body=f'<h1>Branch Master</h1><div class="panel"><p>Create and maintain branch master data.</p><form method="post" action="/branches" class="grid"><div><label>Branch Code*</label><input name="code" required></div><div><label>Branch Name*</label><input name="name" required></div><div><label>Address</label><input name="address"><label>Manager</label><input name="manager"><label>&nbsp;</label><button>Add Branch</button></div></form></div><div class="panel"><table><tr><th>Code</th><th>Name</th><th>Address</th><th>Manager</th><th>Status</th><th>Actions</th></tr>{trs}</table></div>'
         send_html(self,page('Branches',body))
 
     def add_branch(self,d):
@@ -1399,7 +1399,7 @@ class Handler(BaseHTTPRequestHandler):
                        f'<td>{escape(r["mobile"] or "")}</td><td>{escape(r["whatsapp"] or "")}</td>'
                        f'<td>{escape(r["address"] or "")}</td><td>{escape(r["notes"] or "")}</td>'
                        f'<td><b class="{"ok" if r["active"] else "bad"}">{status}</b></td>'
-                       f'<td><a class="linkbtn" href="/customer/{r["id"]}/edit">Edit</a> {action}</td></tr>')
+                       f'<td><a class="linkbtn" href="/customer/{r["id"]}/edit">Edit</a> {action} {delete_form_html("customer", r["id"], "/customers", confirm_msg="Delete this customer?")}</td></tr>')
         trs=''.join(trs) or '<tr><td colspan="8">No customers match this filter.</td></tr>'
         filter_opts=''.join(f'<option value="{v}" {"selected" if status_filter==v else ""}>{label}</option>' for v,label in (('all','All customers'),('active','Active only'),('inactive','Inactive only')))
         filter_form=f'<form method="get" action="/customers" style="display:flex;gap:10px;align-items:center;max-width:360px"><label style="margin:0">Show status</label><select name="status" onchange="this.form.submit()">{filter_opts}</select>'
@@ -1428,7 +1428,7 @@ class Handler(BaseHTTPRequestHandler):
         <div><label>Address</label><textarea name="address">{escape(customer["address"] or "")}</textarea>
         <label>Notes</label><textarea name="notes">{escape(customer["notes"] or "")}</textarea>
         <label>&nbsp;</label><button type="submit">Save Customer Changes</button></div>
-        </form><p><a href="/customers">Back to Customers</a></p></div>'''
+        </form><div style="margin-top:12px">{delete_form_html("customer", cid, "/customers", label="Delete Customer", confirm_msg="Delete this customer? Blocked if they have existing loans.")}</div><p><a href="/customers">Back to Customers</a></p></div>'''
         send_html(self,page('Edit Customer',body))
 
     def update_customer(self,d):
