@@ -1285,6 +1285,8 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def do_GET(self):
         p=urlparse(self.path); path=p.path; q=parse_qs(p.query)
+        import time; _t0=time.perf_counter(); _c=conn(); _t1=time.perf_counter(); _c.execute('SELECT 1').fetchall(); _c.close(); _t2=time.perf_counter(); print(f'[timing] path={path} conn={_t1-_t0:.3f}s query={_t2-_t1:.3f}s', flush=True)
+
         try:
             routes={'/':self.dashboard,'/customers':self.customers,'/loans':self.loans,'/topups':lambda:self.topups(q.get('loan_id',[''])[0]),'/collections':self.collections,'/outstanding':self.outstanding,'/expenses':self.expenses,'/reports':self.reports,'/audit':self.audit,'/backup':self.backup,'/search':lambda:self.search(q.get('q',[''])[0]),'/flags/3day':lambda:self.flags('3'),'/flags/10day':lambda:self.flags('10'),'/legacy-import':self.legacy_import_page,'/legacy_template.xlsx':self.legacy_template,'/branches':self.branches}
             if path in routes: return routes[path]()
