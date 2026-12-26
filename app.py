@@ -1514,6 +1514,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path=='/legacy-import': return self.handle_legacy_import()
             d=form_data(self)
+            if path=='/login': return handle_login(self, d)
+            if path=='/logout': return handle_logout(self)
             if path=='/branches': return self.add_branch(d)
             if path=='/customers': return self.add_customer(d)
             if path=='/customers/edit': return self.update_customer(d)
