@@ -224,6 +224,53 @@ class TursoConn:
     def close(self):
         return None
 
+    def execute_batch(self, statements):
+        if not statements:
+            return []
+        reqs = [{'type': 'execute', 'stmt': {'sql': 'BEGIN'}}]
+        for sql, params in statements:
+            reqs.append({
+                'type': 'execute',
+                'stmt': {'sql': sql, 'args': [self._arg(p) for p in params]},
+            })
+        reqs.append({'type': 'execute', 'stmt': {'sql': 'COMMIT'}})
+        reqs.append({'type': 'close'})
+
+        body = json.dumps({'requests': reqs}).encode('utf-8')
+        req = urllib.request.Request(
+            self.pipeline_url,
+            data=body,
+            method='POST',
+            headers={
+                'Authorization': f'Bearer {self.token}',
+                'Content-Type': 'application/json',
+            },
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            payload = json.loads(resp.read().decode('utf-8'))
+
+        results = payload.get('results', [])
+        for r in results:
+            if r.get('type') == 'error':
+                try:
+                    rb = json.dumps({
+                        'requests': [
+                            {'type': 'execute', 'stmt': {'sql': 'ROLLBACK'}},
+                            {'type': 'close'},
+                        ]
+                    }).encode('utf-8')
+                    r_req = urllib.request.Request(
+                        self.pipeline_url, data=rb, method='POST',
+                        headers={'Authorization': f'Bearer {self.token}', 'Content-Type': 'application/json'},
+                    )
+                    with urllib.request.urlopen(r_req, timeout=10):
+                        pass
+                except Exception:
+                    pass
+                raise RuntimeError(r['error'].get('message', 'Turso batch SQL error'))
+        return results
+
+
 def conn():
     url = (TURSO_DATABASE_URL or os.getenv("TURSO_DATABASE_URL", "")).strip()
     token = (TURSO_AUTH_TOKEN or os.getenv("TURSO_AUTH_TOKEN", "")).strip()
@@ -1076,14 +1123,38 @@ def validate_legacy(data,c):
         if r['Frequency'] not in ('One-time','Daily','Monthly'): errors.append(f'Expenses row {i}: invalid Frequency.')
     return result,errors
 
-def rebuild_schedule_paid(c,loan_id):
-    c.execute('UPDATE schedules SET paid=0 WHERE loan_id=?',(loan_id,)); pays=c.execute('SELECT payment_date,amount,id FROM payments WHERE loan_id=? ORDER BY payment_date,id',(loan_id,)).fetchall(); sched=c.execute('SELECT * FROM schedules WHERE loan_id=? ORDER BY due_date,id',(loan_id,)).fetchall()
+def rebuild_schedule_paid(c, loan_id):
+    pays = c.execute(
+        'SELECT payment_date, amount, id FROM payments WHERE loan_id=? ORDER BY payment_date, id',
+        (loan_id,)
+    ).fetchall()
+    sched = c.execute(
+        'SELECT id, expected FROM schedules WHERE loan_id=? ORDER BY due_date, id',
+        (loan_id,)
+    ).fetchall()
+
+    paid_by_id = {s['id']: 0.0 for s in sched}
     for p in pays:
-        rem=float(p['amount'])
+        rem = float(p['amount'])
         for s in sched:
-            cur=float(s['paid']); need=max(0,float(s['expected'])-cur); add=min(rem,need)
-            if add>0: c.execute('UPDATE schedules SET paid=paid+? WHERE id=?',(add,s['id'])); s=c.execute('SELECT paid FROM schedules WHERE id=?',(s['id'],)).fetchone(); rem-=add
-            if rem<=0.005: break
+            need = max(0.0, float(s['expected']) - paid_by_id[s['id']])
+            add = min(rem, need)
+            if add > 0:
+                paid_by_id[s['id']] = money(paid_by_id[s['id']] + add)
+                rem -= add
+            if rem <= 0.005:
+                break
+
+    if isinstance(c, TursoConn):
+        stmts = [('UPDATE schedules SET paid=0 WHERE loan_id=?', (loan_id,))]
+        for sid, val in paid_by_id.items():
+            stmts.append(('UPDATE schedules SET paid=? WHERE id=?', (val, sid)))
+        for i in range(0, len(stmts), 200):
+            c.execute_batch(stmts[i:i + 200])
+    else:
+        c.execute('UPDATE schedules SET paid=0 WHERE loan_id=?', (loan_id,))
+        for sid, val in paid_by_id.items():
+            c.execute('UPDATE schedules SET paid=? WHERE id=?', (val, sid))
 
 def import_legacy(data_bytes):
     data=read_xlsx(data_bytes); c=conn(); rows,errors=validate_legacy(data,c)
