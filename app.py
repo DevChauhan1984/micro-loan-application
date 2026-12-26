@@ -1,4 +1,4 @@
-import os, json, sqlite3, csv, io, shutil, webbrowser, zipfile, xml.etree.ElementTree as ET
+import os, json, sqlite3, csv, io, shutil, webbrowser, zipfile, urllib.request, xml.etree.ElementTree as ET
 from pathlib import Path
 from email import policy
 from email.parser import BytesParser
@@ -142,9 +142,13 @@ def sync_push_db():
         pass
 
 def conn():
+    if TURSO_DATABASE_URL and TURSO_AUTH_TOKEN:
+        return TursoConn(TURSO_DATABASE_URL, TURSO_AUTH_TOKEN)
     sync_pull_db()
-    os.makedirs(os.path.dirname(DB),exist_ok=True)
-    c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
+    os.makedirs(os.path.dirname(DB), exist_ok=True)
+    c = sqlite3.connect(DB)
+    c.row_factory = sqlite3.Row
+    return c
 
 def money(v): return round(float(v or 0),2)
 
