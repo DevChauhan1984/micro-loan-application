@@ -367,19 +367,13 @@ def init_db():
     admin_pass = os.environ.get("APP_ADMIN_PASS", "ChangeMe@123")
     staff_user = os.environ.get("APP_STAFF_USER", "staff")
     staff_pass = os.environ.get("APP_STAFF_PASS", "Staff@123")
-    row = c.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
-    try:
-        user_count = row["cnt"]
-    except Exception:
-        user_count = row[0]
-    if user_count == 0:
+    for uname, pwd, role in (
+        (admin_user, admin_pass, "admin"),
+        (staff_user, staff_pass, "staff"),
+    ):
         c.execute(
-            "INSERT INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
-            (admin_user, hash_password(admin_pass), "admin", main),
-        )
-        c.execute(
-            "INSERT INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
-            (staff_user, hash_password(staff_pass), "staff", main),
+            "INSERT OR IGNORE INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
+            (uname, hash_password(pwd), role, main),
         )
 
     c.commit(); c.close()
