@@ -1450,7 +1450,20 @@ def handle_logout(handler):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def do_GET(self):
-        p=urlparse(self.path); path=p.path; q=parse_qs(p.query)
+        p=urlparse(self.path)
+        path = p.path
+        if path == "/login":
+            show_login(self)
+            return
+        user = current_user(self)
+        if not user:
+            redirect(self, "/login")
+            return
+        if path in ADMIN_ONLY_GET and user["role"] != "admin":
+            send_html(self, "Forbidden", 403)
+            return
+
+        q=parse_qs(p.query)
         import time; _t0=time.perf_counter(); _c=conn(); _t1=time.perf_counter(); _c.execute('SELECT 1').fetchall(); _c.close(); _t2=time.perf_counter(); print(f'[timing] path={path} conn={_t1-_t0:.3f}s query={_t2-_t1:.3f}s', flush=True)
 
         try:
