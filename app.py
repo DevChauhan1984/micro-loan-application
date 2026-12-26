@@ -143,16 +143,100 @@ def sync_push_db():
     except Exception:
         pass
 
+class TursoCursor:
+    def __init__(self, cols, rows, lastrowid=None, rowcount=-1):
+        self._cols = cols
+        self._rows = [
+            sqlite3.Row
+            for _ in ()
+        ] if False else [dict(zip(cols, r)) for r in rows]
+        self.lastrowid = lastrowid
+        self.rowcount = rowcount
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return self._rows
+
+
+class TursoConn:
+    def __init__(self, url, token):
+        base = url.rstrip('/')
+        if base.startswith('libsql://'):
+            base = 'https://' + base[len('libsql://'):]
+        self.pipeline_url = f'{base}/v2/pipeline'
+        self.token = token
+
+    def _arg(self, v):
+        if v is None:
+            return {'type': 'null'}
+        if isinstance(v, bool):
+            return {'type': 'integer', 'value': str(int(v))}
+        if isinstance(v, int):
+            return {'type': 'integer', 'value': str(v)}
+        if isinstance(v, float):
+            return {'type': 'float', 'value': v}
+        return {'type': 'text', 'value': str(v)}
+
+    def execute(self, sql, params=()):
+        body = json.dumps({
+            'requests': [
+                {'type': 'execute', 'stmt': {'sql': sql, 'args': [self._arg(p) for p in params]}},
+                {'type': 'close'},
+            ]
+        }).encode('utf-8')
+        req = urllib.request.Request(
+            self.pipeline_url,
+            data=body,
+            method='POST',
+            headers={
+                'Authorization': f'Bearer {self.token}',
+                'Content-Type': 'application/json',
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode('utf-8'))
+        res = payload['results'][0]
+        if res.get('type') == 'error':
+            raise RuntimeError(res['error'].get('message', 'Turso SQL error'))
+        exec_res = res['response']['result']
+        cols = [c['name'] for c in exec_res.get('cols', [])]
+        rows = [
+            [None if cell.get('type') == 'null' else (int(cell['value']) if cell.get('type') == 'integer' else (float(cell['value']) if cell.get('type') == 'float' else cell.get('value'))) for cell in r]
+            for r in exec_res.get('rows', [])
+        ]
+        return TursoCursor(cols, rows, lastrowid=exec_res.get('last_insert_rowid'), rowcount=exec_res.get('affected_row_count', -1))
+
+    def executescript(self, script):
+        for stmt in script.split(';'):
+            s = stmt.strip()
+            if s:
+                self.execute(s)
+        return self
+
+    def commit(self):
+        return None
+
+    def rollback(self):
+        return None
+
+    def close(self):
+        return None
+
 def conn():
     url = (TURSO_DATABASE_URL or os.getenv("TURSO_DATABASE_URL", "")).strip()
     token = (TURSO_AUTH_TOKEN or os.getenv("TURSO_AUTH_TOKEN", "")).strip()
     if url and token:
         return TursoConn(url, token)
+    if os.environ.get('VERCEL'):
+        raise RuntimeError("Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN in Vercel environment.")
     sync_pull_db()
     os.makedirs(os.path.dirname(DB), exist_ok=True)
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     return c
+
 
 def money(v): return round(float(v or 0),2)
 
@@ -1268,7 +1352,7 @@ class Handler(BaseHTTPRequestHandler):
         daily=money(total/days); end=start+timedelta(days=days-1); c=conn()
         cb=c.execute('SELECT branch_id,active FROM customers WHERE id=?',(cid,)).fetchone()
         if not cb or not cb['active']:
-            c.close()
+            c.close() 
             return send_html(self,page('Inactive Customer','<div class="panel bad">This customer is inactive. Reactivate the customer before creating a new loan.</div>'),409)
         bid=cb['branch_id']
         lid=c.execute('''INSERT INTO loans(customer_id,branch_id,amount,interest_type,interest_rate,total_payable,daily_due,start_date,end_date,duration_days,frequency,loan_type,new_cash_amount,cycle_base) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(cid,bid,amount,it,rate,total,daily,start.isoformat(),end.isoformat(),days,d.get('frequency','Daily'),'ORIGINAL',amount,amount)).lastrowid
@@ -1632,6 +1716,12 @@ class Handler(BaseHTTPRequestHandler):
 # Initialize database when the application is imported by Vercel
 if os.environ.get('VERCEL'):
     init_db()
+
+if os.environ.get('VERCEL'):
+    try:
+        init_db()
+    except Exception as e:
+        print(f'VERCEL init_db warning: {e}')
 
 if __name__=='__main__':
     os.makedirs(LOG_DIR,exist_ok=True)
