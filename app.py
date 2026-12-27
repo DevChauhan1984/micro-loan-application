@@ -1426,17 +1426,139 @@ def current_user(handler):
 def show_login(handler, error=""):
     err_html = f'<div class="panel bad">{escape(error)}</div>' if error else ""
     body = f"""
-    <div class="panel" style="max-width:420px;margin:48px auto;">
-      <h1> Welcome to Loan Manager</h1>
-      <h2>Sign In</h2>
-      {err_html}
-      <form method="post" action="/login">
-        <label>Username</label>
-        <input name="username" required autocomplete="username">
-        <label>Password</label>
-        <input type="password" name="password" required autocomplete="current-password">
-        <button type="submit">Login</button>
-      </form>
+    <style>
+      .auth-wrap {{
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: radial-gradient(circle at top, #eef4ff 0%, #f4f6f9 55%, #edf1f6 100%);
+      }}
+      .auth-card {{
+        width: 100%;
+        max-width: 400px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 32px 28px;
+        box-shadow: 0 18px 40px -18px rgba(15, 23, 42, 0.22);
+      }}
+      .auth-badge {{
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #1d4ed8;
+        background: #eff6ff;
+        border: 1px solid #dbeafe;
+        padding: 4px 10px;
+        border-radius: 999px;
+        margin-bottom: 12px;
+      }}
+      .auth-title {{
+        margin: 0;
+        font-size: 24px;
+        line-height: 1.2;
+        font-weight: 700;
+        color: #0f172a;
+        letter-spacing: -0.02em;
+      }}
+      .auth-subtitle {{
+        margin: 6px 0 22px;
+        font-size: 13.5px;
+        color: #64748b;
+      }}
+      .auth-field {{
+        margin-bottom: 14px;
+      }}
+      .auth-field label {{
+        display: block;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #334155;
+        margin-bottom: 6px;
+      }}
+      .auth-field input {{
+        width: 100%;
+        box-sizing: border-box;
+        padding: 11px 13px;
+        font-size: 14px;
+        color: #0f172a;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        outline: none;
+        transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+      }}
+      .auth-field input:focus {{
+        background: #ffffff;
+        border-color: #2563eb;
+        box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+      }}
+      .auth-btn {{
+        width: 100%;
+        margin-top: 6px;
+        padding: 11.5px 16px;
+        font-size: 14.5px;
+        font-weight: 600;
+        color: #ffffff;
+        background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+        border: none;
+        border-radius: 10px;
+        cursor: pointer;
+        box-shadow: 0 8px 18px -8px rgba(29, 78, 216, 0.65);
+        transition: transform 0.1s, filter 0.15s;
+      }}
+      .auth-btn:hover {{
+        filter: brightness(1.05);
+      }}
+      .auth-btn:active {{
+        transform: translateY(1px);
+      }}
+      .auth-footer {{
+        margin-top: 16px;
+        text-align: center;
+        font-size: 12px;
+        color: #64748b;
+        line-height: 1.55;
+      }}
+      .auth-footer a {{
+        color: #334155;
+        text-decoration: none;
+        border-bottom: 1px solid #cbd5e1;
+      }}
+      .auth-footer a:hover {{
+        color: #1d4ed8;
+        border-color: #1d4ed8;
+      }}
+    </style>
+    <div class="auth-wrap">
+      <div class="auth-card">
+        <div class="auth-badge">MicroLoan Manager</div>
+        <h1 class="auth-title">Welcome to Loan Manager</h1>
+        <p class="auth-subtitle">Sign in to manage branches, customers, and collections.</p>
+        {err_html}
+        <form method="post" action="/login">
+          <div class="auth-field">
+            <label for="username">Username</label>
+            <input id="username" name="username" required autocomplete="username" placeholder="Enter your username">
+          </div>
+          <div class="auth-field">
+            <label for="password">Password</label>
+            <input id="password" type="password" name="password" required autocomplete="current-password" placeholder="Enter your password">
+          </div>
+          <button type="submit" class="auth-btn">Sign In</button>
+        </form>
+      </div>
+      <div class="auth-footer">
+        Developed by <strong>Jayash Chauhan</strong> &middot; Indraprastha Engineering College<br>
+        <a href="mailto:dev.chauhan.4284@gmail.com">dev.chauhan.4284@gmail.com</a>
+      </div>
     </div>
     """
     send_html(handler, page("Login", body, show_nav=False))
