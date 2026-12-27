@@ -1556,8 +1556,8 @@ def show_login(handler, error=""):
         </form>
       </div>
       <div class="auth-footer">
-        Developed by <strong>Jayash Chauhan</strong><br>
-        For any help, contact:<a href="mailto:dev.chauhan.4284@gmail.com">dev.chauhan.4284@gmail.com</a>
+        Developed by <strong>Jayash Chauhan & Brother's</strong><br>
+        For any help, contact: <a href="mailto:dev.chauhan.4284@gmail.com">dev.chauhan.4284@gmail.com</a>
       </div>
     </div>
     """
