@@ -1427,7 +1427,8 @@ def show_login(handler, error=""):
     err_html = f'<div class="panel bad">{escape(error)}</div>' if error else ""
     body = f"""
     <div class="panel" style="max-width:420px;margin:48px auto;">
-      <h1>Sign In</h1>
+      <h1> Welcome to Loan Manager</h1>
+      <h2>Sign In</h2>
       {err_html}
       <form method="post" action="/login">
         <label>Username</label>
