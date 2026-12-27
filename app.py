@@ -1556,7 +1556,7 @@ def show_login(handler, error=""):
         </form>
       </div>
       <div class="auth-footer">
-        Developed by <strong>Jayash Chauhan</strong> &middot; Indraprastha Engineering College<br>
+        Developed by <strong>Jayash Chauhan</strong><br>
         <a href="mailto:dev.chauhan.4284@gmail.com">dev.chauhan.4284@gmail.com</a>
       </div>
     </div>
