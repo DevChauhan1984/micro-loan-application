@@ -451,7 +451,7 @@ def delete_form_html(entity, row_id, return_to, label='Delete', confirm_msg='Del
         '<label style="margin-left:8px;font-size:12px;">'
         '<input type="checkbox" name="force" value="1"> Force (wipe imported data)'
         '</label>'
-        if entity == 'branch' else ''
+        if entity in ('branch', 'customer') else ''
     )
     return (
         f'<form method="post" action="/delete" style="display:inline" '
@@ -1339,20 +1339,27 @@ def delete_entity(c, entity, row_id):
         return True, 'Loan and its schedule/payments deleted.'
 
     if entity == 'customer':
+        force = str(d.get('force') or d.get('cascade') or '').strip().lower() in ('1', 'true', 'yes', 'on')
         has_loans = c.execute('SELECT 1 FROM loans WHERE customer_id=? LIMIT 1', (row_id,)).fetchone()
-        if has_loans:
-            return False, 'Cannot delete customer with existing loans.'
-        stmts = [
-            ('DELETE FROM payments WHERE customer_id=?', (row_id,)),
+        if has_loans and not force:
+            return False, 'Cannot delete customer with existing loans. Check Force to wipe customer and imported loans.'
+        loan_ids = [r['id'] for r in c.execute('SELECT id FROM loans WHERE customer_id=?', (row_id,)).fetchall()]
+        stmts = [('DELETE FROM payments WHERE customer_id=?', (row_id,))]
+        if loan_ids:
+            placeholders = ','.join('?' for _ in loan_ids)
+            stmts.append((f'DELETE FROM schedules WHERE loan_id IN ({placeholders})', tuple(loan_ids)))
+            stmts.append((f'DELETE FROM payments WHERE loan_id IN ({placeholders})', tuple(loan_ids)))
+        stmts.extend([
+            ('DELETE FROM loans WHERE customer_id=?', (row_id,)),
             ('DELETE FROM customers WHERE id=?', (row_id,)),
-        ]
+        ])
         if isinstance(c, TursoConn):
             c.execute_batch(stmts)
         else:
             for sql, params in stmts:
                 c.execute(sql, params)
-        audit(c, 'DELETE', 'CUSTOMER', row_id, '')
-        return True, 'Customer deleted.'
+        audit(c, 'CASCADE_DELETE' if force else 'DELETE', 'CUSTOMER', row_id, f'loans={len(loan_ids)}')
+        return True, 'Customer and associated loans/payments deleted.' if force else 'Customer deleted.'
 
     if entity == 'branch':
         force = str(d.get('force') or d.get('cascade') or '').strip().lower() in ('1', 'true', 'yes', 'on')
