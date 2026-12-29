@@ -1306,7 +1306,8 @@ def rebuild_schedule_paid(c, loan_id):
         for sid, val in paid_by_id.items():
             c.execute('UPDATE schedules SET paid=? WHERE id=?', (val, sid))
 
-def delete_entity(c, entity, row_id):
+def delete_entity(c, entity, row_id, d=None):
+    d = d or {}
     row_id = int(row_id)
     if entity == 'payment':
         pay = c.execute('SELECT id, loan_id, amount FROM payments WHERE id=?', (row_id,)).fetchone()
@@ -2298,7 +2299,7 @@ class Handler(BaseHTTPRequestHandler):
 
         c = conn()
         try:
-            ok, _msg = delete_entity(c, entity, row_id)
+            ok, _msg = delete_entity(c, entity, row_id, d=d)
             if ok:
                 c.commit()
         finally:
