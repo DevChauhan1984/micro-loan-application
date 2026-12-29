@@ -376,20 +376,7 @@ def init_db():
     c.execute('UPDATE loans SET branch_id=(SELECT branch_id FROM customers WHERE customers.id=loans.customer_id) WHERE branch_id IS NULL')
     c.execute('UPDATE payments SET branch_id=(SELECT branch_id FROM loans WHERE loans.id=payments.loan_id) WHERE branch_id IS NULL')
     c.execute('UPDATE expenses SET branch_id=? WHERE branch_id IS NULL',(main,))
-    admin_user = os.environ.get("APP_ADMIN_USER", "admin")
-    admin_pass = os.environ.get("APP_ADMIN_PASS", "ChangeMe@123")
-    staff_user = os.environ.get("APP_STAFF_USER", "staff")
-    staff_pass = os.environ.get("APP_STAFF_PASS", "Staff@123")
-    for uname, pwd, role in (
-        (admin_user, admin_pass, "admin"),
-        (staff_user, staff_pass, "staff"),
-    ):
-        c.execute(
-            "INSERT OR IGNORE INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
-            (uname, hash_password(pwd), role, main),
-        )
 
-    c.commit(); c.close()
 
 def audit(c,action,entity,eid,details): c.execute('INSERT INTO audit_log(action,entity,entity_id,details) VALUES(?,?,?,?)',(action,entity,eid,details))
 
