@@ -1655,6 +1655,35 @@ ADMIN_ONLY_GET = {"/audit", "/backup", "/backup/download.db", "/backup/download.
 ADMIN_ONLY_POST = {"/branches", "/delete", "/legacy-import"}
 ADMIN_ONLY_EXPORT = {"/export/payments.csv", "/export/expenses.csv", "/backup/download.xlsx"}
 
+
+def _qparam(handler, key, default=""):
+    q = getattr(handler, "req_q", None) or {}
+    vals = q.get(key)
+    return (vals[0] if vals else default).strip()
+
+def today_customer_metrics(c, bid, today_str=None):
+    today_str = today_str or date.today().isoformat()
+    c_where = branch_clause("cu", bid)
+    l_where = branch_clause("cu", bid)
+    fresh_sql = (
+        f"SELECT COUNT(DISTINCT cu.id) AS cnt FROM customers cu "
+        f"WHERE date(cu.created_at) = ?{c_where} "
+        f"AND NOT EXISTS ("
+        f"  SELECT 1 FROM loans l WHERE l.customer_id = cu.id "
+        f"  AND (UPPER(COALESCE(l.loan_type, '')) LIKE '%TOP%UP%' OR UPPER(COALESCE(l.loan_type, '')) = 'TOPUP')"
+        f")"
+    )
+    topup_sql = (
+        f"SELECT COUNT(*) AS cnt FROM loans l "
+        f"JOIN customers cu ON cu.id = l.customer_id "
+        f"WHERE date(l.created_at) = ?{l_where} "
+        f"AND (UPPER(COALESCE(l.loan_type, '')) LIKE '%TOP%UP%' OR UPPER(COALESCE(l.loan_type, '')) = 'TOPUP')"
+    )
+    fresh_cnt = c.execute(fresh_sql, (today_str,)).fetchone()["cnt"]
+    topup_cnt = c.execute(topup_sql, (today_str,)).fetchone()["cnt"]
+    total_cnt = fresh_cnt + topup_cnt
+    return {"fresh": fresh_cnt, "topup": topup_cnt, "total": total_cnt}
+
 def effective_branch(user, requested_bid):
     if not user:
         return None
@@ -1889,6 +1918,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         q=parse_qs(p.query)
+        self.req_q = q
 
         try:
             routes={'/':self.dashboard,'/customers':self.customers,'/loans':self.loans,'/topups':lambda:self.topups(q.get('loan_id',[''])[0]),'/collections':self.collections,'/outstanding':self.outstanding,'/expenses':self.expenses,'/reports':self.reports,'/audit':self.audit,'/backup':self.backup,'/search':lambda:self.search(q.get('q',[''])[0]),'/flags/3day':lambda:self.flags('3'),'/flags/10day':lambda:self.flags('10'),'/legacy-import':self.legacy_import_page,'/legacy_template.xlsx':self.legacy_template,'/branches':self.branches}
@@ -1971,9 +2001,10 @@ class Handler(BaseHTTPRequestHandler):
             f'</div>'
             f'</div>'
         )
+        today_m = today_customer_metrics(c, bid) if 'c' in locals() and 'bid' in locals() else {'fresh': 0, 'topup': 0, 'total': 0}
         body = (
             '<h1>Dashboard — ' + escape(bname) + '</h1>'
-            '<div class="cards">' + html + '</div>'
+            '<div class="cards">' + html + '<div class="card"><a href="/customers?added=today" style="text-decoration:none;color:inherit;display:block;"><small>Today New Customers</small><div class="big">' + str(today_m['total']) + '</div></a><div class="muted" style="font-size:12px;margin-top:4px;"><a href="/customers?added=today&amp;type=fresh">Fresh: ' + str(today_m['fresh']) + '</a> &middot; <a href="/topups?added=today">New Top-Up: ' + str(today_m['topup']) + '</a></div></div></div>'
             + overview_panel +
             '<div class="panel"><h2>Today&#39;s Expected Collection vs Actual</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Due Date</th><th>Expected</th><th>Allocated Paid</th><th></th></tr>' + trs + '</table></div></div>'
             '<div class="panel"><h2>Legacy Data Migration</h2><p>Load existing customers, loans, historical collections and expenses from Excel.</p><a class="linkbtn" href="/legacy-import">Open Legacy Load</a> &nbsp; <a href="/legacy_template.xlsx">Download Excel Template</a></div>'
@@ -1994,6 +2025,9 @@ class Handler(BaseHTTPRequestHandler):
         c=conn(); cur=c.execute('INSERT INTO branches(code,name,address,manager) VALUES(?,?,?,?)',(code,name,d.get('address'),d.get('manager'))); audit(c,'CREATE','BRANCH',cur.lastrowid,f'code={code};name={name}'); c.commit(); c.close(); redirect(self,'/branches')
 
     def customers(self):
+        added_filter = _qparam(self, "added")
+        type_filter = _qparam(self, "type").lower()
+        today_str = date.today().isoformat()
         query=parse_qs(urlparse(self.path).query)
         bid=branch_from_request(self.path)
         status_filter=query.get('status',['all'])[0]
@@ -2128,6 +2162,8 @@ class Handler(BaseHTTPRequestHandler):
         audit(c,'CREATE','LOAN',lid,f'amount={amount};type={it};rate={rate};total={total};days={days}'); c.commit(); c.close(); redirect(self,'/loans')
 
     def topups(self,loan_id=''):
+        added_filter = _qparam(self, "added")
+        today_str = date.today().isoformat()
         c=conn(); active=c.execute("SELECT l.*,c.name FROM loans l JOIN customers c ON c.id=l.customer_id WHERE l.status='ACTIVE' AND c.active=1 ORDER BY c.name").fetchall(); selected=None
         if loan_id: selected=c.execute("SELECT l.*,c.name FROM loans l JOIN customers c ON c.id=l.customer_id WHERE l.id=? AND l.status='ACTIVE' AND c.active=1",(int(loan_id),)).fetchone()
         history=c.execute("SELECT t.*,c.name,p.id parent_id FROM loans t JOIN customers c ON c.id=t.customer_id LEFT JOIN loans p ON p.id=t.parent_loan_id WHERE t.loan_type='TOPUP' ORDER BY t.id DESC").fetchall(); c.close()
