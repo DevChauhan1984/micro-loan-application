@@ -481,13 +481,6 @@ def purge_all_html(entity, return_to, label='Delete All'):
 def page(title, body, branch='', user=None, show_nav=True):
     nav = ''
     if show_nav:
-        if entity in ('all_branches', 'all_customers'):
-            u = getattr(self, 'user', None) or {}
-            if u.get('role') != 'admin':
-                return redirect(self, return_to)
-            if (d.get('confirm_all') or '').strip() != 'DELETE ALL':
-                return redirect(self, return_to)
-
         c = conn()
         brs = c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()
         c.close()
