@@ -640,7 +640,10 @@ def page(title, body, branch='', user=None, show_nav=True):
     nav = ''
     if show_nav:
         c = conn()
-        brs = c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()
+        if is_readonly_user(user) and user.get('branch_id') is not None:
+            brs = c.execute('SELECT id,code,name FROM branches WHERE id=?', (user.get('branch_id'),)).fetchall()
+        else:
+            brs = c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()
         c.close()
         opts = '<option value="">All Branches</option>' + ''.join(
             f'<option value="{r["id"]}" {"selected" if str(r["id"])==str(branch) else ""}>{escape(r["code"])} — {escape(r["name"])}</option>'
@@ -1964,6 +1967,8 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             routes={'/':self.dashboard,'/customers':self.customers,'/loans':self.loans,'/topups':lambda:self.topups(q.get('loan_id',[''])[0]),'/collections':self.collections,'/outstanding':self.outstanding,'/expenses':self.expenses,'/reports':self.reports,'/audit':self.audit,'/backup':self.backup,'/search':lambda:self.search(q.get('q',[''])[0]),'/flags/3day':lambda:self.flags('3'),'/flags/10day':lambda:self.flags('10'),'/legacy-import':self.legacy_import_page,'/legacy_template.xlsx':self.legacy_template,'/branches':self.branches}
+            if path == "/branches" and is_readonly_user(user):
+                return send_html(self, page("Forbidden", '<div class="panel bad">Branch directory is not available for read-only branch accounts.</div>', user=user), 403)
             if path in routes: return routes[path]()
             if path.startswith('/customer/') and path.endswith('/edit'):
                 return self.edit_customer_page(int(path.split('/')[-2]))
@@ -2096,7 +2101,11 @@ class Handler(BaseHTTPRequestHandler):
         if status_filter not in ('all','active','inactive'): status_filter='all'
         c=conn(); bname=branch_name(c,bid); where=branch_clause('c',bid)
         status_where=" AND c.active=1" if status_filter=='active' else (" AND c.active=0" if status_filter=='inactive' else "")
-        brs=c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()
+        u_cur = getattr(self, 'user', None)
+        if is_readonly_user(u_cur) and u_cur.get('branch_id') is not None:
+            brs=c.execute('SELECT id,code,name FROM branches WHERE id=?', (u_cur.get('branch_id'),)).fetchall()
+        else:
+            brs=c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()
         rows=c.execute(f'''SELECT c.*,b.code branch_code FROM customers c
             LEFT JOIN branches b ON b.id=c.branch_id
             WHERE 1=1{where}{status_where} ORDER BY c.active DESC,c.name''').fetchall()
@@ -2132,7 +2141,11 @@ class Handler(BaseHTTPRequestHandler):
             if u and u.get('role') != 'admin' and customer['branch_id'] != u.get('branch_id'):
                 c.close()
                 return send_html(self, page('Forbidden', '<div class="panel bad">Branch access denied.</div>', user=u), 403)
-        branches=c.execute('SELECT id,code,name,active FROM branches ORDER BY active DESC,name').fetchall()
+        u_cur = getattr(self, 'user', None)
+        if is_readonly_user(u_cur) and u_cur.get('branch_id') is not None:
+            branches=c.execute('SELECT id,code,name,active FROM branches WHERE id=?', (u_cur.get('branch_id'),)).fetchall()
+        else:
+            branches=c.execute('SELECT id,code,name,active FROM branches ORDER BY active DESC,name').fetchall()
         c.close()
         options=''.join(f'<option value="{b["id"]}" {"selected" if b["id"]==customer["branch_id"] else ""}>{escape(b["code"])} — {escape(b["name"])}{" (Inactive branch)" if not b["active"] else ""}</option>' for b in branches)
         body=f'''<h1>Edit Customer #{cid}</h1><div class="panel">
@@ -2280,7 +2293,7 @@ class Handler(BaseHTTPRequestHandler):
         c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('l',bid); rows=c.execute(f'''SELECT l.*,c.name,b.code branch_code,COALESCE((SELECT SUM(amount) FROM payments p WHERE p.loan_id=l.id),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE l.status='ACTIVE'{where} ORDER BY (l.total_payable-paid) DESC''').fetchall(); total=sum(money(r['total_payable']-r['paid']) for r in rows); c.close(); trs=''.join(f'<tr><td>#{r["id"]}</td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["paid"])}</td><td><b>{fmt(r["total_payable"]-r["paid"])}</b></td><td><a class="linkbtn" href="/loan/{r["id"]}">View</a></td></tr>' for r in rows); body=f'<h1>Total Amount to be Collected — {escape(bname)}</h1><div class="cards"><div class="card"><small>Portfolio Outstanding</small><div class="big">{fmt(total)}</div></div><div class="card"><small>Active Loans</small><div class="big">{len(rows)}</div></div></div><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Type</th><th>Total Payable</th><th>Paid</th><th>Outstanding</th><th></th></tr>{trs}</table></div>'; send_html(self,page('Outstanding',body,bid, user=getattr(self, 'user', None)))
 
     def expenses(self):
-        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('e',bid); brs=c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall(); rows=c.execute(f'SELECT e.*,b.code branch_code FROM expenses e LEFT JOIN branches b ON b.id=e.branch_id WHERE 1=1{where} ORDER BY expense_date DESC,id DESC LIMIT 300').fetchall(); today=date.today().isoformat(); month=today[:7]; td=c.execute(f'SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE expense_date=?{where}',(today,)).fetchone()['x']; tm=c.execute(f"SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE substr(expense_date,1,7)=?{where}",(month,)).fetchone()['x']; c.close(); opts='<option value="" disabled selected>Select branch</option>'+''.join(f'<option value="{r["id"]}">{escape(r["code"])} — {escape(r["name"])}</option>' for r in brs); trs=''.join(f'<tr><td>{r["expense_date"]}</td><td>{escape(r["branch_code"] or "")}</td><td>{escape(r["category"])}</td><td>{fmt(r["amount"])}</td><td>{escape(r["mode"] or "")}</td><td>{escape(r["frequency"] or "")}</td><td>{escape(r["employee"] or "")}</td><td>{escape(r["description"] or "")}</td></tr>' for r in rows); body=f'<h1>Expenses — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expenses</small><div class="big">{fmt(td)}</div></div><div class="card"><small>This Month Expenses</small><div class="big">{fmt(tm)}</div></div></div><div class="panel"><form method="post" action="/expenses" class="grid"><div><label>Branch*</label><select name="branch_id" required>{opts}</select><label>Date*</label><input name="expense_date" type="date" value="{today}" required><label>Category*</label><input name="category" required></div><div><label>Amount*</label><input name="amount" type="number" step="0.01" min="0.01" required><label>Payment Mode</label><select name="mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Other</option></select><label>Frequency</label><select name="frequency"><option>One-time</option><option>Daily</option><option>Monthly</option></select></div><div><label>Employee / Collector</label><input name="employee"><label>Description</label><input name="description"><label>&nbsp;</label><button>Add Expense</button></div></form></div><div class="panel"><table><tr><th>Date</th><th>Branch</th><th>Category</th><th>Amount</th><th>Mode</th><th>Frequency</th><th>Employee</th><th>Description</th></tr>{trs}</table></div>'; send_html(self,page('Expenses',body,bid, user=getattr(self, 'user', None)))
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('e',bid); u_cur=getattr(self,'user',None); brs=c.execute('SELECT id,code,name FROM branches WHERE id=?',(u_cur.get('branch_id'),)).fetchall() if (is_readonly_user(u_cur) and u_cur.get('branch_id') is not None) else c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall(); rows=c.execute(f'SELECT e.*,b.code branch_code FROM expenses e LEFT JOIN branches b ON b.id=e.branch_id WHERE 1=1{where} ORDER BY expense_date DESC,id DESC LIMIT 300').fetchall(); today=date.today().isoformat(); month=today[:7]; td=c.execute(f'SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE expense_date=?{where}',(today,)).fetchone()['x']; tm=c.execute(f"SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE substr(expense_date,1,7)=?{where}",(month,)).fetchone()['x']; c.close(); opts='<option value="" disabled selected>Select branch</option>'+''.join(f'<option value="{r["id"]}">{escape(r["code"])} — {escape(r["name"])}</option>' for r in brs); trs=''.join(f'<tr><td>{r["expense_date"]}</td><td>{escape(r["branch_code"] or "")}</td><td>{escape(r["category"])}</td><td>{fmt(r["amount"])}</td><td>{escape(r["mode"] or "")}</td><td>{escape(r["frequency"] or "")}</td><td>{escape(r["employee"] or "")}</td><td>{escape(r["description"] or "")}</td></tr>' for r in rows); body=f'<h1>Expenses — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expenses</small><div class="big">{fmt(td)}</div></div><div class="card"><small>This Month Expenses</small><div class="big">{fmt(tm)}</div></div></div><div class="panel"><form method="post" action="/expenses" class="grid"><div><label>Branch*</label><select name="branch_id" required>{opts}</select><label>Date*</label><input name="expense_date" type="date" value="{today}" required><label>Category*</label><input name="category" required></div><div><label>Amount*</label><input name="amount" type="number" step="0.01" min="0.01" required><label>Payment Mode</label><select name="mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Other</option></select><label>Frequency</label><select name="frequency"><option>One-time</option><option>Daily</option><option>Monthly</option></select></div><div><label>Employee / Collector</label><input name="employee"><label>Description</label><input name="description"><label>&nbsp;</label><button>Add Expense</button></div></form></div><div class="panel"><table><tr><th>Date</th><th>Branch</th><th>Category</th><th>Amount</th><th>Mode</th><th>Frequency</th><th>Employee</th><th>Description</th></tr>{trs}</table></div>'; send_html(self,page('Expenses',body,bid, user=getattr(self, 'user', None)))
 
     def add_expense(self,d):
         amount=parse_amount(d,'amount'); bid=int(d['branch_id']) if d.get('branch_id','').isdigit() else None
