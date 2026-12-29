@@ -2044,6 +2044,30 @@ class Handler(BaseHTTPRequestHandler):
             + '<a class="stat-pill stat-pill--open" href="/customers?added=today">Open</a>'
             + '</div></div>'
         )
+        trs = ''.join(
+            f'<tr><td><a href="/loans/{r["loan_id"]}">#{r["loan_id"]}</a></td>'
+            f'<td>{escape(r["name"] or "")}</td>'
+            f'<td>{escape(r["due_date"] or "")}</td>'
+            f'<td>{fmt(r["expected_amount"] if "expected_amount" in r.keys() else 0)}</td>'
+            f'<td>{fmt(r["paid_amount"] if "paid_amount" in r.keys() else 0)}</td>'
+            f'<td><a class="linkbtn" href="/loans/{r["loan_id"]}">Open</a></td></tr>'
+            for r in (locals().get('rows') or [])
+        )
+        bars_html = locals().get('bars_html') or (
+            f'<div class="bar-row"><span>Collected</span><strong>{escape(fmt(collected))}</strong></div>'
+            f'<div class="bar-row"><span>Outstanding</span><strong>{escape(fmt(outstanding))}</strong></div>'
+            f'<div class="bar-row"><span>Expenses (Month)</span><strong>{escape(fmt(exp_month))}</strong></div>'
+        )
+        overview_panel = (
+            '<div class="panel">'
+            '<h2>Portfolio &amp; Cashflow Overview</h2>'
+            '<div class="chart-box">'
+            '<div class="chart-kpi"><small>Active Loans</small>'
+            f'<div class="num">{active}</div>'
+            '<span class="muted">Currently running accounts</span></div>'
+            f'<div class="bar-list">{bars_html}</div>'
+            '</div></div>'
+        )
         body=(
             '<h1>Dashboard — ' + escape(bname) + '</h1>'
             + '<div class="cards">' + cards_html + '</div>'
