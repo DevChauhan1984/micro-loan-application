@@ -507,7 +507,7 @@ def page(title, body, branch='', user=None, show_nav=True):
             f'<option value="{r["id"]}" {"selected" if str(r["id"])==str(branch) else ""}>{escape(r["code"])} — {escape(r["name"])}</option>'
             for r in brs
         )
-        role_badge = f'<span class="nav-user">{escape(user["username"])} ({escape(user["role"])})</span><form method="post" action="/logout" style="display:inline;"><button type="submit">Logout</button></form>' if user else ''
+        role_badge = (f'<span class="nav-auth" style="display:inline-flex;align-items:center;gap:8px;margin-left:auto;color:#fff;font-size:13px;white-space:nowrap;"><span class="nav-user">{escape(user["username"])} ({escape(user["role"])})</span><a href="/logout" style="background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.4);border-radius:6px;padding:4px 10px;text-decoration:none;font-size:12px;">Logout</a></span>' if user else '')
         nav = f'''
         <nav>
             <b class="nav-brand">MicroLoan Manager V1.5</b>
@@ -531,6 +531,8 @@ def page(title, body, branch='', user=None, show_nav=True):
                 <input name="q" placeholder="Search customers / loans">
                 <button type="submit">Search</button>
             </form>
+
+            {role_badge}
 
             <form class="nav-branch" action="" method="get">
                 <b>Branch</b>
