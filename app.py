@@ -1363,6 +1363,7 @@ def delete_entity(c, entity, row_id, d=None):
         return True, 'Customer and associated loans/payments deleted.' if force else 'Customer deleted.'
 
     if entity == 'branch':
+        d = d or {}
         force = str(d.get('force') or d.get('cascade') or '').strip().lower() in ('1', 'true', 'yes', 'on')
         if not force:
             blocked = (
@@ -1370,23 +1371,36 @@ def delete_entity(c, entity, row_id, d=None):
                 or c.execute('SELECT 1 FROM loans WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
                 or c.execute('SELECT 1 FROM payments WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
                 or c.execute('SELECT 1 FROM expenses WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
+                or c.execute('SELECT 1 FROM users WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
             )
             if blocked:
-                return False, 'Cannot delete branch while customers, loans, payments, or expenses reference it. Use force/cascade delete for bad Excel imports.'
+                return False, 'Cannot delete branch while users, customers, loans, payments, or expenses reference it. Check Force to wipe imported data.'
             c.execute('DELETE FROM branches WHERE id=?', (row_id,))
             audit(c, 'DELETE', 'BRANCH', row_id, '')
             return True, 'Branch deleted.'
 
-        loan_ids = [r['id'] for r in c.execute('SELECT id FROM loans WHERE branch_id=?', (row_id,)).fetchall()]
-        stmts = [('DELETE FROM payments WHERE branch_id=?', (row_id,))]
+        cust_ids = [r['id'] for r in c.execute('SELECT id FROM customers WHERE branch_id=?', (row_id,)).fetchall()]
+        loan_id_set = {r['id'] for r in c.execute('SELECT id FROM loans WHERE branch_id=?', (row_id,)).fetchall()}
+        if cust_ids:
+            cph = ','.join('?' for _ in cust_ids)
+            loan_id_set.update(r['id'] for r in c.execute(f'SELECT id FROM loans WHERE customer_id IN ({cph})', tuple(cust_ids)).fetchall())
+        loan_ids = sorted(loan_id_set)
+
+        stmts = []
         if loan_ids:
-            placeholders = ','.join('?' for _ in loan_ids)
-            stmts.append((f'DELETE FROM schedules WHERE loan_id IN ({placeholders})', tuple(loan_ids)))
-            stmts.append((f'DELETE FROM payments WHERE loan_id IN ({placeholders})', tuple(loan_ids)))
+            lph = ','.join('?' for _ in loan_ids)
+            stmts.append((f'DELETE FROM schedules WHERE loan_id IN ({lph})', tuple(loan_ids)))
+            stmts.append((f'DELETE FROM payments WHERE loan_id IN ({lph})', tuple(loan_ids)))
+        if cust_ids:
+            cph = ','.join('?' for _ in cust_ids)
+            stmts.append((f'DELETE FROM payments WHERE customer_id IN ({cph})', tuple(cust_ids)))
+            stmts.append((f'DELETE FROM loans WHERE customer_id IN ({cph})', tuple(cust_ids)))
         stmts.extend([
+            ('DELETE FROM payments WHERE branch_id=?', (row_id,)),
             ('DELETE FROM loans WHERE branch_id=?', (row_id,)),
             ('DELETE FROM customers WHERE branch_id=?', (row_id,)),
             ('DELETE FROM expenses WHERE branch_id=?', (row_id,)),
+            ('UPDATE users SET branch_id=NULL WHERE branch_id=?', (row_id,)),
             ('DELETE FROM branches WHERE id=?', (row_id,)),
         ])
         if isinstance(c, TursoConn):
@@ -1394,7 +1408,7 @@ def delete_entity(c, entity, row_id, d=None):
         else:
             for sql, params in stmts:
                 c.execute(sql, params)
-        audit(c, 'CASCADE_DELETE', 'BRANCH', row_id, f'loans={len(loan_ids)}')
+        audit(c, 'CASCADE_DELETE', 'BRANCH', row_id, f'customers={len(cust_ids)},loans={len(loan_ids)}')
         return True, 'Branch and its imported records deleted.'
 
     return False, 'Unknown delete target.'
