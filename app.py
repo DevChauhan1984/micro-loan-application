@@ -643,18 +643,51 @@ def render_card_styles():
 _BRANCH_CACHE = {"ts": 0.0, "rows": None}
 _BRANCH_TTL_SEC = 60.0
 
-def get_active_branches_cached(conn_fn):
+def _branch_row_to_dict(r):
+    if isinstance(r, dict):
+        return {
+            "id": r.get("id"),
+            "code": r.get("code"),
+            "name": r.get("name"),
+        }
+    if hasattr(r, "keys") and callable(r.keys):
+        keys = list(r.keys())
+        # Guard against row wrappers where indexing by position vs key differs
+        try:
+            vals = [r[k] for k in ("id", "code", "name")]
+            if tuple(vals) != ("id", "code", "name"):
+                return {"id": vals[0], "code": vals[1], "name": vals[2]}
+        except Exception:
+            pass
+        try:
+            vals = [r[i] for i in range(min(3, len(keys)))]
+            if len(vals) == 3 and tuple(vals) != ("id", "code", "name"):
+                return {"id": vals[0], "code": vals[1], "name": vals[2]}
+        except Exception:
+            pass
+    if isinstance(r, (list, tuple)) and len(r) >= 3:
+        return {"id": r[0], "code": r[1], "name": r[2]}
+    return {"id": r[0], "code": r[1], "name": r[2]}
+
+def get_active_branches_cached(conn_fn=None):
     import time
     now = time.monotonic()
-    if _BRANCH_CACHE["rows"] is not None and (now - _BRANCH_CACHE["ts"]) < _BRANCH_TTL_SEC:
-        return _BRANCH_CACHE["rows"]
-    c = conn_fn()
-    try:
-        rows = [tuple(r) for r in c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()]
-    finally:
-        c.close()
-    _BRANCH_CACHE["rows"] = rows
-    _BRANCH_CACHE["ts"] = now
+    if _BRANCH_CACHE.get("rows") is not None and (now - _BRANCH_CACHE.get("ts", 0.0)) < _BRANCH_TTL_SEC:
+        rows = _BRANCH_CACHE["rows"]
+    else:
+        c = (conn_fn or conn)()
+        try:
+            raw = c.execute("SELECT id,code,name FROM branches WHERE active=1 ORDER BY name").fetchall()
+            rows = []
+            for r in raw:
+                d = _branch_row_to_dict(r)
+                if (d["id"], d["code"], d["name"]) == ("id", "code", "name"):
+                    continue
+                rows.append(d)
+        finally:
+            c.close()
+        _BRANCH_CACHE["rows"] = rows
+        _BRANCH_CACHE["ts"] = now
     return rows
 
 def page(title, body, branch='', user=None, show_nav=True):
