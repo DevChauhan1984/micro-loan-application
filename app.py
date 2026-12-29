@@ -1,4 +1,4 @@
-import os, json, sqlite3, csv, io, shutil, webbrowser, zipfile, urllib.request, hashlib, hmac, secrets, xml.etree.ElementTree as ET
+import os, json, sqlite3, csv, io, shutil, webbrowser, zipfile, urllib.request, hashlib, hmac, secrets, time, xml.etree.ElementTree as ET
 TURSO_DATABASE_URL = os.getenv("TURSO_DATABASE_URL", "").strip()
 TURSO_AUTH_TOKEN = os.getenv("TURSO_AUTH_TOKEN", "").strip()
 from pathlib import Path
@@ -325,6 +325,18 @@ def seed_default_users(c):
         (staff_user, hash_password(staff_pass), "staff", main_id),
     )
 
+_INIT_DONE = False
+
+def ensure_db_once():
+    global _INIT_DONE
+    if _INIT_DONE:
+        return
+    try:
+        init_db()
+        _INIT_DONE = True
+    except Exception as e:
+        print(f'init_db warning: {e}', flush=True)
+
 def init_db():
     c=conn(); c.executescript('''
     CREATE TABLE IF NOT EXISTS branches(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL UNIQUE,name TEXT NOT NULL,address TEXT,manager TEXT,active INTEGER DEFAULT 1,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -455,7 +467,7 @@ def page(title, body, branch='', user=None, show_nav=True):
             f'<option value="{r["id"]}" {"selected" if str(r["id"])==str(branch) else ""}>{escape(r["code"])} — {escape(r["name"])}</option>'
             for r in brs
         )
-        role_badge = f'<span>{escape(user["username"])} ({escape(user["role"])})</span><form method="post" action="/logout" style="display:inline;"><button type="submit">Logout</button></form>' if user else ''
+        role_badge = f'<span class="nav-user">{escape(user["username"])} ({escape(user["role"])})</span><form method="post" action="/logout" style="display:inline;"><button type="submit">Logout</button></form>' if user else ''
         nav = f'''
         <nav>
             <b class="nav-brand">MicroLoan Manager V1.5</b>
@@ -1401,7 +1413,15 @@ def branch_clause(alias,bid):
     return f' AND {alias}.branch_id={int(bid)}' if bid else ''
 
 ADMIN_ONLY_GET = {"/audit", "/backup", "/backup/download.db", "/backup/download.xlsx", "/branches"}
-ADMIN_ONLY_POST = {"/branches", "/delete"}
+ADMIN_ONLY_POST = {"/branches", "/delete", "/legacy-import"}
+ADMIN_ONLY_EXPORT = {"/export/payments.csv", "/export/expenses.csv", "/backup/download.xlsx"}
+
+def effective_branch(user, requested_bid):
+    if not user:
+        return None
+    if user.get("role") == "admin":
+        return requested_bid
+    return user.get("branch_id")
 
 def current_user(handler):
     token = get_cookie(handler, SESSION_COOKIE)
@@ -1606,6 +1626,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         p=urlparse(self.path)
         path = p.path
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            return
         if path == "/login":
             show_login(self)
             return
@@ -1613,12 +1638,12 @@ class Handler(BaseHTTPRequestHandler):
         if not user:
             redirect(self, "/login")
             return
-        if path in ADMIN_ONLY_GET and user["role"] != "admin":
-            send_html(self, "Forbidden", 403)
+        self.user = user
+        if (path in ADMIN_ONLY_GET or path in ADMIN_ONLY_EXPORT) and user["role"] != "admin":
+            send_html(self, page("Forbidden", '<div class="panel bad">Forbidden</div>', user=user), 403)
             return
 
         q=parse_qs(p.query)
-        import time; _t0=time.perf_counter(); _c=conn(); _t1=time.perf_counter(); _c.execute('SELECT 1').fetchall(); _c.close(); _t2=time.perf_counter(); print(f'[timing] path={path} conn={_t1-_t0:.3f}s query={_t2-_t1:.3f}s', flush=True)
 
         try:
             routes={'/':self.dashboard,'/customers':self.customers,'/loans':self.loans,'/topups':lambda:self.topups(q.get('loan_id',[''])[0]),'/collections':self.collections,'/outstanding':self.outstanding,'/expenses':self.expenses,'/reports':self.reports,'/audit':self.audit,'/backup':self.backup,'/search':lambda:self.search(q.get('q',[''])[0]),'/flags/3day':lambda:self.flags('3'),'/flags/10day':lambda:self.flags('10'),'/legacy-import':self.legacy_import_page,'/legacy_template.xlsx':self.legacy_template,'/branches':self.branches}
@@ -1630,14 +1655,23 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/backup/download.xlsx': return self.download_excel_backup(q)
             if path=='/export/payments.csv': return self.export_csv('payments')
             if path=='/export/expenses.csv': return self.export_csv('expenses')
-            send_html(self,page('404','<div class="panel bad"><h1>404</h1>Page not found.</div>'),404)
-        except Exception as e: send_html(self,page('Error',f'<div class="panel bad"><h1>Application error</h1><pre>{escape(str(e))}</pre></div>'),500)
+            send_html(self,page('404','<div class="panel bad"><h1>404</h1>Page not found.</div>', user=getattr(self, 'user', None)),404)
+        except Exception as e: send_html(self,page('Error',f'<div class="panel bad"><h1>Application error</h1><pre>{escape(str(e))}</pre></div>', user=getattr(self, 'user', None)),500)
     def do_POST(self):
         path=urlparse(self.path).path
         try:
+            if path=='/login':
+                d=form_data(self)
+                return handle_login(self, d)
+            user = current_user(self)
+            if not user:
+                redirect(self, "/login")
+                return
+            self.user = user
+            if path in ADMIN_ONLY_POST and user["role"] != "admin":
+                return send_html(self, page("Forbidden", '<div class="panel bad">Admin access required.</div>', user=user), 403)
             if path=='/legacy-import': return self.handle_legacy_import()
             d=form_data(self)
-            if path=='/login': return handle_login(self, d)
             if path=='/logout': return handle_logout(self)
             if path=='/branches': return self.add_branch(d)
             if path=='/customers': return self.add_customer(d)
@@ -1649,10 +1683,10 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/expenses': return self.add_expense(d)
             if path == '/delete': return self.delete_record(d)
             redirect(self,'/')
-        except Exception as e: send_html(self,page('Error',f'<div class="panel bad"><h1>Application error</h1><pre>{escape(str(e))}</pre></div>'),500)
+        except Exception as e: send_html(self,page('Error',f'<div class="panel bad"><h1>Application error</h1><pre>{escape(str(e))}</pre></div>', user=getattr(self, 'user', None)),500)
 
     def dashboard(self):
-        c=conn(); bid=branch_from_request(self.path); today=date.today().isoformat(); month=today[:7]; bname=branch_name(c,bid); where=branch_clause('l',bid)
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); today=date.today().isoformat(); month=today[:7]; bname=branch_name(c,bid); where=branch_clause('l',bid)
         expected=c.execute(f"SELECT COALESCE(SUM(s.expected),0)x FROM schedules s JOIN loans l ON l.id=s.loan_id WHERE l.status='ACTIVE' AND s.due_date=?{where}",(today,)).fetchone()['x']
         collected=c.execute(f"SELECT COALESCE(SUM(p.amount),0)x FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.payment_date=?{where}",(today,)).fetchone()['x']
         outstanding=c.execute(f"SELECT COALESCE(SUM(l.total_payable-COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.loan_id=l.id),0)),0)x FROM loans l WHERE l.status='ACTIVE'{where}").fetchone()['x']
@@ -1699,13 +1733,13 @@ class Handler(BaseHTTPRequestHandler):
             '<div class="panel"><h2>Today&#39;s Expected Collection vs Actual</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Due Date</th><th>Expected</th><th>Allocated Paid</th><th></th></tr>' + trs + '</table></div></div>'
             '<div class="panel"><h2>Legacy Data Migration</h2><p>Load existing customers, loans, historical collections and expenses from Excel.</p><a class="linkbtn" href="/legacy-import">Open Legacy Load</a> &nbsp; <a href="/legacy_template.xlsx">Download Excel Template</a></div>'
         )
-        send_html(self,page('Dashboard',body,bid))
+        send_html(self,page('Dashboard',body,bid, user=getattr(self, 'user', None)))
 
     def branches(self):
         c=conn(); rows=c.execute('SELECT * FROM branches ORDER BY name').fetchall(); c.close()
         trs=''.join(f'<tr><td>{escape(r["code"])}</td><td>{escape(r["name"])}</td><td>{escape(r["address"] or "")}</td><td>{escape(r["manager"] or "")}</td><td>{"Active" if r["active"] else "Inactive"}</td><td>{delete_form_html("branch", r["id"], "/branches", label="Delete", confirm_msg="Delete this branch? Blocked if customers or loans reference it.")}</td></tr>' for r in rows)
         body=f'<h1>Branch Master</h1><div class="panel"><p>Create and maintain branch master data.</p><form method="post" action="/branches" class="grid"><div><label>Branch Code*</label><input name="code" required></div><div><label>Branch Name*</label><input name="name" required></div><div><label>Address</label><input name="address"><label>Manager</label><input name="manager"><label>&nbsp;</label><button>Add Branch</button></div></form></div><div class="panel"><table><tr><th>Code</th><th>Name</th><th>Address</th><th>Manager</th><th>Status</th><th>Actions</th></tr>{trs}</table></div>'
-        send_html(self,page('Branches',body))
+        send_html(self,page('Branches',body, user=getattr(self, 'user', None)))
 
     def add_branch(self,d):
         code=d.get('code','').strip().upper(); name=d.get('name','').strip()
@@ -1743,14 +1777,18 @@ class Handler(BaseHTTPRequestHandler):
         if bid: filter_form+=f'<input type="hidden" name="branch" value="{bid}">'
         filter_form+='</form>'
         body=f'<h1>Customers — {escape(bname)}</h1><div class="panel"><form method="post" action="/customers" class="grid"><div><label>Name*</label><input name="name" required><label>Branch*</label><select name="branch_id" required>{opts}</select></div><div><label>Mobile</label><input name="mobile"><label>WhatsApp</label><input name="whatsapp"></div><div><label>Address</label><input name="address"><label>Notes</label><textarea name="notes"></textarea><label>&nbsp;</label><button>Add Customer</button></div></form><p class="muted">Branch is mandatory. Loans and collections inherit the customer branch.</p></div><div class="panel"><h2>Customer Register</h2>{filter_form}<div class="tablewrap"><table><tr><th>Name</th><th>Branch</th><th>Mobile</th><th>WhatsApp</th><th>Address</th><th>Notes</th><th>Status</th><th>Actions</th></tr>{trs}</table></div></div>'
-        send_html(self,page('Customers',body,bid))
+        send_html(self,page('Customers',body,bid, user=getattr(self, 'user', None)))
 
     def edit_customer_page(self,cid):
         c=conn()
         customer=c.execute('SELECT * FROM customers WHERE id=?',(cid,)).fetchone()
         if not customer:
             c.close()
-            return send_html(self,page('Customer Not Found','<div class="panel bad">Customer not found.</div>'),404)
+            return send_html(self,page('Customer Not Found','<div class="panel bad">Customer not found.</div>', user=getattr(self, 'user', None)),404)
+            u = getattr(self, 'user', None)
+            if u and u.get('role') != 'admin' and customer['branch_id'] != u.get('branch_id'):
+                c.close()
+                return send_html(self, page('Forbidden', '<div class="panel bad">Branch access denied.</div>', user=u), 403)
         branches=c.execute('SELECT id,code,name,active FROM branches ORDER BY active DESC,name').fetchall()
         c.close()
         options=''.join(f'<option value="{b["id"]}" {"selected" if b["id"]==customer["branch_id"] else ""}>{escape(b["code"])} — {escape(b["name"])}{" (Inactive branch)" if not b["active"] else ""}</option>' for b in branches)
@@ -1766,7 +1804,7 @@ class Handler(BaseHTTPRequestHandler):
         <label>Notes</label><textarea name="notes">{escape(customer["notes"] or "")}</textarea>
         <label>&nbsp;</label><button type="submit">Save Customer Changes</button></div>
         </form><div style="margin-top:12px">{delete_form_html("customer", cid, "/customers", label="Delete Customer", confirm_msg="Delete this customer? Blocked if they have existing loans.")}</div><p><a href="/customers">Back to Customers</a></p></div>'''
-        send_html(self,page('Edit Customer',body))
+        send_html(self,page('Edit Customer',body, user=getattr(self, 'user', None)))
 
     def update_customer(self,d):
         cid=int(d.get('customer_id','0') or 0)
@@ -1774,13 +1812,13 @@ class Handler(BaseHTTPRequestHandler):
         try: bid=int(d.get('branch_id','0') or 0)
         except ValueError: bid=0
         if not cid or not name or not bid:
-            return send_html(self,page('Invalid Customer','<div class="panel bad">Customer name and branch are required.</div>'),400)
+            return send_html(self,page('Invalid Customer','<div class="panel bad">Customer name and branch are required.</div>', user=getattr(self, 'user', None)),400)
         c=conn()
         old=c.execute('SELECT * FROM customers WHERE id=?',(cid,)).fetchone()
         branch=c.execute('SELECT id FROM branches WHERE id=?',(bid,)).fetchone()
         if not old or not branch:
             c.close()
-            return send_html(self,page('Invalid Customer','<div class="panel bad">Customer or selected branch was not found.</div>'),404)
+            return send_html(self,page('Invalid Customer','<div class="panel bad">Customer or selected branch was not found.</div>', user=getattr(self, 'user', None)),404)
         new_values={'name':name,'branch_id':bid,'mobile':d.get('mobile','').strip(),
                     'whatsapp':d.get('whatsapp','').strip(),'address':d.get('address','').strip(),
                     'notes':d.get('notes','').strip()}
@@ -1800,13 +1838,13 @@ class Handler(BaseHTTPRequestHandler):
             cid=int(d.get('customer_id','0') or 0)
             new_status=int(d.get('active','-1'))
         except ValueError:
-            return send_html(self,page('Invalid Customer Status','<div class="panel bad">Invalid customer status request.</div>'),400)
+            return send_html(self,page('Invalid Customer Status','<div class="panel bad">Invalid customer status request.</div>', user=getattr(self, 'user', None)),400)
         if not cid or new_status not in (0,1):
-            return send_html(self,page('Invalid Customer Status','<div class="panel bad">Invalid customer status request.</div>'),400)
+            return send_html(self,page('Invalid Customer Status','<div class="panel bad">Invalid customer status request.</div>', user=getattr(self, 'user', None)),400)
         c=conn(); customer=c.execute('SELECT id,name,active FROM customers WHERE id=?',(cid,)).fetchone()
         if not customer:
             c.close()
-            return send_html(self,page('Customer Not Found','<div class="panel bad">Customer not found.</div>'),404)
+            return send_html(self,page('Customer Not Found','<div class="panel bad">Customer not found.</div>', user=getattr(self, 'user', None)),404)
         if int(customer['active'] or 0)!=new_status:
             c.execute('UPDATE customers SET active=? WHERE id=?',(new_status,cid))
             action='REACTIVATE' if new_status else 'DEACTIVATE'
@@ -1815,14 +1853,14 @@ class Handler(BaseHTTPRequestHandler):
         return redirect(self,'/customers')
 
     def loans(self):
-        c=conn(); bid=branch_from_request(self.path); bname=branch_name(c,bid); where=branch_clause('c',bid)
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('c',bid)
         customers=c.execute(f'SELECT c.*,b.code branch_code FROM customers c LEFT JOIN branches b ON b.id=c.branch_id WHERE c.active=1{where} ORDER BY c.name').fetchall()
         rows=c.execute(f'''SELECT l.*,c.name,b.code branch_code,COALESCE((SELECT SUM(amount) FROM payments p WHERE p.loan_id=l.id),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE 1=1{where} ORDER BY l.id DESC''').fetchall(); c.close()
         opts=''.join(f'<option value="{r["id"]}">{escape(r["name"])} — {escape(r["branch_code"] or "")} — {escape(r["mobile"] or "")}</option>' for r in customers)
         trs="".join(f"<tr><td><a href='/loan/{r["id"]}'>#{r["id"]}</a></td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["amount"] if r["loan_type"]=="ORIGINAL" else r["new_cash_amount"])}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["total_payable"]-r["paid"])}</td><td>{r["status"]}</td></tr>" for r in rows)
         js='''<script>function calc(){let a=parseFloat(document.getElementById('amount').value||0),t=document.getElementById('interest_type').value,r=parseFloat(document.getElementById('interest_rate').value||0),x=document.getElementById('total_payable');if(t==='Flat Interest')x.value=(a+r).toFixed(2);else if(t==='Percentage')x.value=(a+a*r/100).toFixed(2);}</script>'''
         body=f'''<h1>Loans — {escape(bname)}</h1><div class="panel"><form method="post" action="/loans" class="grid"><div><label>Customer*</label><select name="customer_id" required>{opts}</select><label>Loan Amount*</label><input id="amount" name="amount" type="number" step="0.01" required oninput="calc()"><label>Interest Type*</label><select id="interest_type" name="interest_type" onchange="calc()"><option>Flat Interest</option><option>Percentage</option><option>Flat Total</option><option>Reducing Balance</option></select></div><div><label>Interest / Rate</label><input id="interest_rate" name="interest_rate" type="number" step="0.01" value="0" oninput="calc()"><label>Total Payable*</label><input id="total_payable" name="total_payable" type="number" step="0.01" required><label>Duration (days)*</label><input name="duration_days" type="number" min="1" required></div><div><label>Start Date*</label><input name="start_date" type="date" value="{date.today().isoformat()}" required><label>Frequency</label><select name="frequency"><option>Daily</option><option>Weekly</option><option>Monthly</option></select><label>&nbsp;</label><button>Create Loan</button><p class="muted">The loan branch is inherited from the selected customer.</p></div></form>{js}</div><div class="panel"><h2>Loan Register</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Type</th><th>Cash</th><th>Total Payable</th><th>Balance</th><th>Status</th><th></th></tr>{trs}</table></div></div>'''
-        send_html(self,page('Loans',body,bid))
+        send_html(self,page('Loans',body,bid, user=getattr(self, 'user', None)))
 
     def add_customer(self,d):
         if not d.get('name','').strip() or not d.get('branch_id'): return redirect(self,'/customers')
@@ -1835,7 +1873,7 @@ class Handler(BaseHTTPRequestHandler):
         cb=c.execute('SELECT branch_id,active FROM customers WHERE id=?',(cid,)).fetchone()
         if not cb or not cb['active']:
             c.close() 
-            return send_html(self,page('Inactive Customer','<div class="panel bad">This customer is inactive. Reactivate the customer before creating a new loan.</div>'),409)
+            return send_html(self,page('Inactive Customer','<div class="panel bad">This customer is inactive. Reactivate the customer before creating a new loan.</div>', user=getattr(self, 'user', None)),409)
         bid=cb['branch_id']
         lid=c.execute('''INSERT INTO loans(customer_id,branch_id,amount,interest_type,interest_rate,total_payable,daily_due,start_date,end_date,duration_days,frequency,loan_type,new_cash_amount,cycle_base) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(cid,bid,amount,it,rate,total,daily,start.isoformat(),end.isoformat(),days,d.get('frequency','Daily'),'ORIGINAL',amount,amount)).lastrowid
         for i in range(days):
@@ -1853,12 +1891,16 @@ class Handler(BaseHTTPRequestHandler):
             form='<div class="panel"><h2>Select an active loan to top-up</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Outstanding</th><th>Daily Due</th><th></th></tr>'+''.join(f'<tr><td>#{r["id"]}</td><td>{escape(r["name"])}</td><td>{fmt(active_balance(conn(),r["id"]))}</td><td>{fmt(r["daily_due"])}</td><td><a class="linkbtn" href="/topups?loan_id={r["id"]}">Start Top-Up</a></td></tr>' for r in active)+'</table></div></div>'
         trs=''.join(f'<tr><td>#{r["id"]}</td><td>{escape(r["name"])}</td><td>#{r["parent_id"]}</td><td>{fmt(r["opening_balance"])}</td><td>{fmt(r["new_cash_amount"])}</td><td>{fmt(r["cycle_base"])}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["daily_due"])}</td><td>{r["status"]}</td></tr>' for r in history) or '<tr><td colspan="9">No top-ups yet.</td></tr>'
         body=f'<h1>Top-Ups</h1>{form}<div class="panel"><h2>Top-Up History</h2><div class="tablewrap"><table><tr><th>Top-Up</th><th>Customer</th><th>From Loan</th><th>Opening Balance</th><th>New Cash</th><th>Cycle Base</th><th>New Total Payable</th><th>Daily Due</th><th>Status</th></tr>{trs}</table></div></div>'
-        send_html(self,page('Top-Ups',body))
+        send_html(self,page('Top-Ups',body, user=getattr(self, 'user', None)))
 
     def add_topup(self,d):
         parent=int(d['parent_loan_id']); newcash=parse_amount(d,'new_cash_amount'); total=parse_amount(d,'total_payable'); days=int(d['duration_days']); start=date.fromisoformat(d['start_date']); c=conn()
         old=c.execute('''SELECT l.* FROM loans l JOIN customers cu ON cu.id=l.customer_id WHERE l.id=? AND l.status='ACTIVE' AND cu.active=1''',(parent,)).fetchone()
         if not old or newcash<=0 or total<=0 or days<=0: c.close(); return redirect(self,'/topups')
+        u=getattr(self,'user',None)
+        if u and u.get('role')!='admin' and old['branch_id']!=u.get('branch_id'):
+            c.close()
+            return send_html(self,page('Forbidden','<div class="panel bad">Branch access denied.</div>',user=u),403)
         opening=active_balance(c,parent); base=money(opening+newcash); daily=money(total/days); end=start+timedelta(days=days-1)
         lid=c.execute('''INSERT INTO loans(customer_id,branch_id,amount,interest_type,interest_rate,total_payable,daily_due,start_date,end_date,duration_days,frequency,status,loan_type,parent_loan_id,opening_balance,new_cash_amount,cycle_base) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(old['customer_id'],old['branch_id'],newcash,'Top-Up Cycle',money(total-base),total,daily,start.isoformat(),end.isoformat(),days,'Daily','ACTIVE','TOPUP',parent,opening,newcash,base)).lastrowid
         for i in range(days):
@@ -1866,14 +1908,18 @@ class Handler(BaseHTTPRequestHandler):
         c.execute("UPDATE loans SET status='ROLLED_OVER' WHERE id=?",(parent,)); audit(c,'CREATE','TOPUP',lid,f'parent={parent};opening={opening};new_cash={newcash};base={base};total={total};days={days};note={d.get("note","")}'); audit(c,'STATUS','LOAN',parent,f'ROLLED_OVER into top-up #{lid}'); c.commit(); c.close(); redirect(self,f'/loan/{lid}')
 
     def collections(self):
-        c=conn(); bid=branch_from_request(self.path); bname=branch_name(c,bid); where=branch_clause('l',bid); rows=c.execute(f'''SELECT l.id loan_id,c.name,l.total_payable,l.daily_due,COALESCE(SUM(p.amount),0) paid,b.code branch_code FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id LEFT JOIN payments p ON p.loan_id=l.id WHERE l.status='ACTIVE'{where} GROUP BY l.id ORDER BY c.name''').fetchall(); today=date.today().isoformat(); expected=c.execute(f"SELECT COALESCE(SUM(s.expected),0)x FROM schedules s JOIN loans l ON l.id=s.loan_id WHERE l.status='ACTIVE' AND s.due_date=?{where}",(today,)).fetchone()['x']; collected=c.execute(f"SELECT COALESCE(SUM(p.amount),0)x FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.payment_date=?{where}",(today,)).fetchone()['x']; c.close()
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('l',bid); rows=c.execute(f'''SELECT l.id loan_id,c.name,l.total_payable,l.daily_due,COALESCE(SUM(p.amount),0) paid,b.code branch_code FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id LEFT JOIN payments p ON p.loan_id=l.id WHERE l.status='ACTIVE'{where} GROUP BY l.id ORDER BY c.name''').fetchall(); today=date.today().isoformat(); expected=c.execute(f"SELECT COALESCE(SUM(s.expected),0)x FROM schedules s JOIN loans l ON l.id=s.loan_id WHERE l.status='ACTIVE' AND s.due_date=?{where}",(today,)).fetchone()['x']; collected=c.execute(f"SELECT COALESCE(SUM(p.amount),0)x FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.payment_date=?{where}",(today,)).fetchone()['x']; c.close()
         opts=''.join(f'<option value="{r["loan_id"]}">#{r["loan_id"]} — {escape(r["name"])} — {escape(r["branch_code"] or "")} — Daily {fmt(r["daily_due"])}</option>' for r in rows); trs=''.join(f'<tr><td>#{r["loan_id"]}</td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["paid"])}</td><td>{fmt(r["total_payable"]-r["paid"])}</td></tr>' for r in rows)
         body=f'<h1>Collections — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expected</small><div class="big">{fmt(expected)}</div></div><div class="card"><small>Today Collected</small><div class="big">{fmt(collected)}</div></div><div class="card"><small>Today Shortfall</small><div class="big">{fmt(max(0,expected-collected))}</div></div><div class="card"><small>Collection %</small><div class="big">{(collected/expected*100 if expected else 0):.1f}%</div></div></div><div class="panel"><form method="post" action="/collections" class="grid"><div><label>Loan*</label><select name="loan_id" required>{opts}</select><label>Amount*</label><input name="amount" type="number" step="0.01" min="0.01" required></div><div><label>Payment Date*</label><input name="payment_date" type="date" value="{today}" required><label>Mode</label><select name="mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Other</option></select></div><div><label>Reference</label><input name="reference"><label>Notes</label><input name="notes"><label>&nbsp;</label><button>Post Payment</button></div></form><p class="muted">Branch is inherited from the loan.</p></div><div class="panel"><h2>Active Loans & Balances</h2><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Total</th><th>Paid</th><th>Balance</th></tr>{trs}</table></div>'
-        send_html(self,page('Collections',body,bid))
+        send_html(self,page('Collections',body,bid, user=getattr(self, 'user', None)))
 
     def add_payment(self,d):
         lid=int(d['loan_id']); amount=parse_amount(d,'amount'); pdate=d.get('payment_date') or date.today().isoformat(); c=conn(); loan=c.execute('SELECT * FROM loans WHERE id=? AND status=\'ACTIVE\'',(lid,)).fetchone()
         if not loan or amount<=0: c.close(); return redirect(self,'/collections')
+        u=getattr(self,'user',None)
+        if u and u.get('role')!='admin' and loan['branch_id']!=u.get('branch_id'):
+            c.close()
+            return send_html(self,page('Forbidden','<div class="panel bad">Branch access denied.</div>',user=u),403)
         cur=c.execute('INSERT INTO payments(loan_id,customer_id,branch_id,payment_date,amount,mode,reference,notes) VALUES(?,?,?,?,?,?,?,?)',(lid,loan['customer_id'],loan['branch_id'],pdate,amount,d.get('mode','Cash'),d.get('reference'),d.get('notes'))); audit(c,'CREATE','PAYMENT',cur.lastrowid,f'loan={lid};amount={amount};mode={d.get("mode","Cash")}')
         remaining=amount
         sched=c.execute('SELECT * FROM schedules WHERE loan_id=? AND paid<expected ORDER BY due_date,id',(lid,)).fetchall()
@@ -1886,10 +1932,10 @@ class Handler(BaseHTTPRequestHandler):
         c.commit(); c.close(); redirect(self,'/collections')
 
     def outstanding(self):
-        c=conn(); bid=branch_from_request(self.path); bname=branch_name(c,bid); where=branch_clause('l',bid); rows=c.execute(f'''SELECT l.*,c.name,b.code branch_code,COALESCE((SELECT SUM(amount) FROM payments p WHERE p.loan_id=l.id),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE l.status='ACTIVE'{where} ORDER BY (l.total_payable-paid) DESC''').fetchall(); total=sum(money(r['total_payable']-r['paid']) for r in rows); c.close(); trs=''.join(f'<tr><td>#{r["id"]}</td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["paid"])}</td><td><b>{fmt(r["total_payable"]-r["paid"])}</b></td><td><a class="linkbtn" href="/loan/{r["id"]}">View</a></td></tr>' for r in rows); body=f'<h1>Total Amount to be Collected — {escape(bname)}</h1><div class="cards"><div class="card"><small>Portfolio Outstanding</small><div class="big">{fmt(total)}</div></div><div class="card"><small>Active Loans</small><div class="big">{len(rows)}</div></div></div><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Type</th><th>Total Payable</th><th>Paid</th><th>Outstanding</th><th></th></tr>{trs}</table></div>'; send_html(self,page('Outstanding',body,bid))
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('l',bid); rows=c.execute(f'''SELECT l.*,c.name,b.code branch_code,COALESCE((SELECT SUM(amount) FROM payments p WHERE p.loan_id=l.id),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE l.status='ACTIVE'{where} ORDER BY (l.total_payable-paid) DESC''').fetchall(); total=sum(money(r['total_payable']-r['paid']) for r in rows); c.close(); trs=''.join(f'<tr><td>#{r["id"]}</td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["paid"])}</td><td><b>{fmt(r["total_payable"]-r["paid"])}</b></td><td><a class="linkbtn" href="/loan/{r["id"]}">View</a></td></tr>' for r in rows); body=f'<h1>Total Amount to be Collected — {escape(bname)}</h1><div class="cards"><div class="card"><small>Portfolio Outstanding</small><div class="big">{fmt(total)}</div></div><div class="card"><small>Active Loans</small><div class="big">{len(rows)}</div></div></div><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Type</th><th>Total Payable</th><th>Paid</th><th>Outstanding</th><th></th></tr>{trs}</table></div>'; send_html(self,page('Outstanding',body,bid, user=getattr(self, 'user', None)))
 
     def expenses(self):
-        c=conn(); bid=branch_from_request(self.path); bname=branch_name(c,bid); where=branch_clause('e',bid); brs=c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall(); rows=c.execute(f'SELECT e.*,b.code branch_code FROM expenses e LEFT JOIN branches b ON b.id=e.branch_id WHERE 1=1{where} ORDER BY expense_date DESC,id DESC LIMIT 300').fetchall(); today=date.today().isoformat(); month=today[:7]; td=c.execute(f'SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE expense_date=?{where}',(today,)).fetchone()['x']; tm=c.execute(f"SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE substr(expense_date,1,7)=?{where}",(month,)).fetchone()['x']; c.close(); opts='<option value="" disabled selected>Select branch</option>'+''.join(f'<option value="{r["id"]}">{escape(r["code"])} — {escape(r["name"])}</option>' for r in brs); trs=''.join(f'<tr><td>{r["expense_date"]}</td><td>{escape(r["branch_code"] or "")}</td><td>{escape(r["category"])}</td><td>{fmt(r["amount"])}</td><td>{escape(r["mode"] or "")}</td><td>{escape(r["frequency"] or "")}</td><td>{escape(r["employee"] or "")}</td><td>{escape(r["description"] or "")}</td></tr>' for r in rows); body=f'<h1>Expenses — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expenses</small><div class="big">{fmt(td)}</div></div><div class="card"><small>This Month Expenses</small><div class="big">{fmt(tm)}</div></div></div><div class="panel"><form method="post" action="/expenses" class="grid"><div><label>Branch*</label><select name="branch_id" required>{opts}</select><label>Date*</label><input name="expense_date" type="date" value="{today}" required><label>Category*</label><input name="category" required></div><div><label>Amount*</label><input name="amount" type="number" step="0.01" min="0.01" required><label>Payment Mode</label><select name="mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Other</option></select><label>Frequency</label><select name="frequency"><option>One-time</option><option>Daily</option><option>Monthly</option></select></div><div><label>Employee / Collector</label><input name="employee"><label>Description</label><input name="description"><label>&nbsp;</label><button>Add Expense</button></div></form></div><div class="panel"><table><tr><th>Date</th><th>Branch</th><th>Category</th><th>Amount</th><th>Mode</th><th>Frequency</th><th>Employee</th><th>Description</th></tr>{trs}</table></div>'; send_html(self,page('Expenses',body,bid))
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('e',bid); brs=c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall(); rows=c.execute(f'SELECT e.*,b.code branch_code FROM expenses e LEFT JOIN branches b ON b.id=e.branch_id WHERE 1=1{where} ORDER BY expense_date DESC,id DESC LIMIT 300').fetchall(); today=date.today().isoformat(); month=today[:7]; td=c.execute(f'SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE expense_date=?{where}',(today,)).fetchone()['x']; tm=c.execute(f"SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE substr(expense_date,1,7)=?{where}",(month,)).fetchone()['x']; c.close(); opts='<option value="" disabled selected>Select branch</option>'+''.join(f'<option value="{r["id"]}">{escape(r["code"])} — {escape(r["name"])}</option>' for r in brs); trs=''.join(f'<tr><td>{r["expense_date"]}</td><td>{escape(r["branch_code"] or "")}</td><td>{escape(r["category"])}</td><td>{fmt(r["amount"])}</td><td>{escape(r["mode"] or "")}</td><td>{escape(r["frequency"] or "")}</td><td>{escape(r["employee"] or "")}</td><td>{escape(r["description"] or "")}</td></tr>' for r in rows); body=f'<h1>Expenses — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expenses</small><div class="big">{fmt(td)}</div></div><div class="card"><small>This Month Expenses</small><div class="big">{fmt(tm)}</div></div></div><div class="panel"><form method="post" action="/expenses" class="grid"><div><label>Branch*</label><select name="branch_id" required>{opts}</select><label>Date*</label><input name="expense_date" type="date" value="{today}" required><label>Category*</label><input name="category" required></div><div><label>Amount*</label><input name="amount" type="number" step="0.01" min="0.01" required><label>Payment Mode</label><select name="mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Other</option></select><label>Frequency</label><select name="frequency"><option>One-time</option><option>Daily</option><option>Monthly</option></select></div><div><label>Employee / Collector</label><input name="employee"><label>Description</label><input name="description"><label>&nbsp;</label><button>Add Expense</button></div></form></div><div class="panel"><table><tr><th>Date</th><th>Branch</th><th>Category</th><th>Amount</th><th>Mode</th><th>Frequency</th><th>Employee</th><th>Description</th></tr>{trs}</table></div>'; send_html(self,page('Expenses',body,bid, user=getattr(self, 'user', None)))
 
     def add_expense(self,d):
         amount=parse_amount(d,'amount'); bid=int(d['branch_id']) if d.get('branch_id','').isdigit() else None
@@ -1897,26 +1943,29 @@ class Handler(BaseHTTPRequestHandler):
         c=conn(); cur=c.execute('INSERT INTO expenses(branch_id,expense_date,category,amount,mode,description,employee,frequency) VALUES(?,?,?,?,?,?,?,?)',(bid,d.get('expense_date') or date.today().isoformat(),d.get('category','').strip(),amount,d.get('mode','Cash'),d.get('description'),d.get('employee'),d.get('frequency','One-time'))); audit(c,'CREATE','EXPENSE',cur.lastrowid,f'amount={amount};branch_id={bid}'); c.commit(); c.close(); redirect(self,f'/expenses?branch={bid}')
 
     def flags(self,kind):
-        c=conn(); bid=branch_from_request(self.path); bname=branch_name(c,bid); where=branch_clause('l',bid); rows=[]
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('l',bid); rows=[]
         for l in c.execute(f"SELECT l.*,c.name,b.code branch_code FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE l.status='ACTIVE' AND l.frequency='Daily'{where} ORDER BY c.name").fetchall():
             st,m=arrears_info(c,l)
             if (kind=='3' and st>=3) or (kind=='10' and m>=10): rows.append((l,st,m))
-        c.close(); title='3-Day Red Flags' if kind=='3' else '10-Day Monthly Red Flags'; desc='Active daily loans with 3 or more consecutive scheduled days behind at end-of-day.' if kind=='3' else f'Active daily loans with 10 or more overdue/missed collection days in calendar month {date.today():%B %Y}. Days do not need to be consecutive.'; trs=''.join(f'<tr><td>#{l["id"]}</td><td>{escape(l["name"])}</td><td>{escape(l["branch_code"] or "")}</td><td>{fmt(l["daily_due"])}</td><td>{st}</td><td>{m}</td><td><a class="linkbtn danger" href="/loan/{l["id"]}">Open Loan</a></td></tr>' for l,st,m in rows) or '<tr><td colspan="7" class="ok">No current flags.</td></tr>'; body=f'<h1>{title} — {escape(bname)}</h1><div class="panel warn">{desc}</div><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Daily Due</th><th>Current 3-Day Streak</th><th>Overdue Days This Month</th><th></th></tr>{trs}</table></div>'; send_html(self,page(title,body,bid))
+        c.close(); title='3-Day Red Flags' if kind=='3' else '10-Day Monthly Red Flags'; desc='Active daily loans with 3 or more consecutive scheduled days behind at end-of-day.' if kind=='3' else f'Active daily loans with 10 or more overdue/missed collection days in calendar month {date.today():%B %Y}. Days do not need to be consecutive.'; trs=''.join(f'<tr><td>#{l["id"]}</td><td>{escape(l["name"])}</td><td>{escape(l["branch_code"] or "")}</td><td>{fmt(l["daily_due"])}</td><td>{st}</td><td>{m}</td><td><a class="linkbtn danger" href="/loan/{l["id"]}">Open Loan</a></td></tr>' for l,st,m in rows) or '<tr><td colspan="7" class="ok">No current flags.</td></tr>'; body=f'<h1>{title} — {escape(bname)}</h1><div class="panel warn">{desc}</div><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Daily Due</th><th>Current 3-Day Streak</th><th>Overdue Days This Month</th><th></th></tr>{trs}</table></div>'; send_html(self,page(title,body,bid, user=getattr(self, 'user', None)))
 
     def loan_detail(self,lid):
         c=conn(); loan=c.execute('SELECT l.*,c.name,c.mobile,c.whatsapp,c.address,b.code branch_code,b.name branch_name FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE l.id=?',(lid,)).fetchone(); sched=c.execute('SELECT * FROM schedules WHERE loan_id=? ORDER BY due_date',(lid,)).fetchall(); pays=c.execute('SELECT * FROM payments WHERE loan_id=? ORDER BY payment_date DESC,id DESC',(lid,)).fetchall(); parent=c.execute('SELECT id FROM loans WHERE id=?',(loan['parent_loan_id'],)).fetchone() if loan and loan['parent_loan_id'] else None; children=c.execute('SELECT id,status FROM loans WHERE parent_loan_id=? ORDER BY id',(lid,)).fetchall() if loan else []; c.close()
-        if not loan: return send_html(self,page('Not Found','<div class="panel bad">Loan not found.</div>'),404)
+        if not loan: return send_html(self,page('Not Found','<div class="panel bad">Loan not found.</div>', user=getattr(self, 'user', None)),404)
+        u = getattr(self, 'user', None)
+        if u and u.get('role') != 'admin' and loan['branch_id'] != u.get('branch_id'):
+            return send_html(self, page('Forbidden', '<div class="panel bad">Branch access denied.</div>', user=u), 403)
         paid=sum(x['amount'] for x in pays); bal=money(loan['total_payable']-paid); trs=''.join(f'<tr><td>{s["due_date"]}</td><td>{fmt(s["expected"])}</td><td>{fmt(s["paid"])}</td><td>{"PAID" if s["paid"]>=s["expected"]-0.005 else "PENDING"}</td></tr>' for s in sched); ptrs=''.join(f'<tr><td>{p["payment_date"]}</td><td>{fmt(p["amount"])}</td><td>{escape(p["mode"] or "")}</td><td>{escape(p["reference"] or "")}</td></tr>' for p in pays)
         topup=f'<p><b>Top-Up:</b> opening balance {fmt(loan["opening_balance"])} + new cash {fmt(loan["new_cash_amount"])} = cycle base {fmt(loan["cycle_base"])}. '+(f'Parent loan: <a href="/loan/{parent["id"]}">#{parent["id"]}</a>.' if parent else '')+'</p>' if loan['loan_type']=='TOPUP' else ''
         childtxt=''.join(f'<a href="/loan/{r["id"]}">#{r["id"]}</a> ({r["status"]}) ' for r in children)
         body=f'<h1>Loan #{lid}</h1><div class="panel"><h2>{escape(loan["name"])} <span class="muted">({escape(loan["branch_code"] or "")} — {escape(loan["branch_name"] or "")})</span></h2><p>Type: <b>{loan["loan_type"]}</b> | Status: <b>{loan["status"]}</b> | Cash amount: <b>{fmt(loan["amount"])}</b> | Total Payable: <b>{fmt(loan["total_payable"])}</b> | Paid: <b>{fmt(paid)}</b> | Balance: <b>{fmt(bal)}</b></p><p>Daily Due: {fmt(loan["daily_due"])} | {loan["start_date"]} → {loan["end_date"]} | Duration {loan["duration_days"]} days</p>{topup}<p>Child top-up cycles: {childtxt or "None"}</p></div><div class="panel"><h2>Schedule</h2><table><tr><th>Date</th><th>Expected</th><th>Paid</th><th>Status</th></tr>{trs}</table></div><div class="panel"><h2>Payments</h2><table><tr><th>Date</th><th>Amount</th><th>Mode</th><th>Reference</th></tr>{ptrs or "<tr><td colspan=\"4\">No payments.</td></tr>"}</table></div>'
-        send_html(self,page(f'Loan #{lid}',body))
+        send_html(self,page(f'Loan #{lid}',body, user=getattr(self, 'user', None)))
 
     def reports(self):
-        c=conn(); bid=branch_from_request(self.path); bname=branch_name(c,bid); where=branch_clause('l',bid); today=date.today().isoformat(); month=today[:7]; rows=c.execute(f'''SELECT l.id,c.name,b.code branch_code,l.loan_type,l.amount,l.total_payable,COALESCE(SUM(p.amount),0) paid,l.status FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id LEFT JOIN payments p ON p.loan_id=l.id WHERE 1=1{where} GROUP BY l.id ORDER BY l.id DESC''').fetchall(); daily=c.execute(f"SELECT COALESCE(SUM(s.expected),0)x FROM schedules s JOIN loans l ON l.id=s.loan_id WHERE l.status='ACTIVE' AND s.due_date=?{where}",(today,)).fetchone()['x']; monthlycol=c.execute(f"SELECT COALESCE(SUM(p.amount),0)x FROM payments p JOIN loans l ON l.id=p.loan_id WHERE substr(p.payment_date,1,7)=?{where}",(month,)).fetchone()['x']; monthlyexp=c.execute(f"SELECT COALESCE(SUM(e.amount),0)x FROM expenses e WHERE substr(e.expense_date,1,7)=?{branch_clause('e',bid)}",(month,)).fetchone()['x']; c.close(); trs=''.join(f'<tr><td>#{r["id"]}</td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["amount"])}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["paid"])}</td><td>{fmt(r["total_payable"]-r["paid"])}</td><td>{r["status"]}</td></tr>' for r in rows); body=f'<h1>Reports — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expected</small><div class="big">{fmt(daily)}</div></div><div class="card"><small>Month Collections</small><div class="big">{fmt(monthlycol)}</div></div><div class="card"><small>Month Expenses</small><div class="big">{fmt(monthlyexp)}</div></div><div class="card"><small>Month Net Cash</small><div class="big">{fmt(monthlycol-monthlyexp)}</div></div></div><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Type</th><th>Cash</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th></tr>{trs}</table></div>'; send_html(self,page('Reports',body,bid))
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('l',bid); today=date.today().isoformat(); month=today[:7]; rows=c.execute(f'''SELECT l.id,c.name,b.code branch_code,l.loan_type,l.amount,l.total_payable,COALESCE(SUM(p.amount),0) paid,l.status FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id LEFT JOIN payments p ON p.loan_id=l.id WHERE 1=1{where} GROUP BY l.id ORDER BY l.id DESC''').fetchall(); daily=c.execute(f"SELECT COALESCE(SUM(s.expected),0)x FROM schedules s JOIN loans l ON l.id=s.loan_id WHERE l.status='ACTIVE' AND s.due_date=?{where}",(today,)).fetchone()['x']; monthlycol=c.execute(f"SELECT COALESCE(SUM(p.amount),0)x FROM payments p JOIN loans l ON l.id=p.loan_id WHERE substr(p.payment_date,1,7)=?{where}",(month,)).fetchone()['x']; monthlyexp=c.execute(f"SELECT COALESCE(SUM(e.amount),0)x FROM expenses e WHERE substr(e.expense_date,1,7)=?{branch_clause('e',bid)}",(month,)).fetchone()['x']; c.close(); trs=''.join(f'<tr><td>#{r["id"]}</td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["amount"])}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["paid"])}</td><td>{fmt(r["total_payable"]-r["paid"])}</td><td>{r["status"]}</td></tr>' for r in rows); body=f'<h1>Reports — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expected</small><div class="big">{fmt(daily)}</div></div><div class="card"><small>Month Collections</small><div class="big">{fmt(monthlycol)}</div></div><div class="card"><small>Month Expenses</small><div class="big">{fmt(monthlyexp)}</div></div><div class="card"><small>Month Net Cash</small><div class="big">{fmt(monthlycol-monthlyexp)}</div></div></div><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Type</th><th>Cash</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th></tr>{trs}</table></div>'; send_html(self,page('Reports',body,bid, user=getattr(self, 'user', None)))
 
     def audit(self):
-        c=conn(); rows=c.execute('SELECT * FROM audit_log ORDER BY id DESC LIMIT 300').fetchall(); c.close(); trs=''.join(f'<tr><td>{r["created_at"]}</td><td>{r["action"]}</td><td>{r["entity"]}</td><td>{r["entity_id"] or ""}</td><td>{escape(r["details"] or "")}</td></tr>' for r in rows); send_html(self,page('Audit',f'<h1>Audit Log</h1><div class="panel"><table><tr><th>Time</th><th>Action</th><th>Entity</th><th>ID</th><th>Details</th></tr>{trs}</table></div>'))
+        c=conn(); rows=c.execute('SELECT * FROM audit_log ORDER BY id DESC LIMIT 300').fetchall(); c.close(); trs=''.join(f'<tr><td>{r["created_at"]}</td><td>{r["action"]}</td><td>{r["entity"]}</td><td>{r["entity_id"] or ""}</td><td>{escape(r["details"] or "")}</td></tr>' for r in rows); send_html(self,page('Audit',f'<h1>Audit Log</h1><div class="panel"><table><tr><th>Time</th><th>Action</th><th>Entity</th><th>ID</th><th>Details</th></tr>{trs}</table></div>', user=getattr(self, 'user', None)))
 
     def legacy_template(self):
         fp = resolve_legacy_template_path()
@@ -1925,7 +1974,7 @@ class Handler(BaseHTTPRequestHandler):
                 f'Template file not found. Place <b>{escape(os.path.basename(TEMPLATE_FILENAME))}</b> '
                 f'in <code>{escape(BASE)}</code> or set <code>LEGACY_TEMPLATE_PATH</code>.'
             )
-            return send_html(self, page('Template Missing', f'<div class="panel bad">{msg}</div>'), 404)
+            return send_html(self, page('Template Missing', f'<div class="panel bad">{msg}</div>', user=getattr(self, 'user', None)), 404)
 
         with open(fp, 'rb') as f:
             data = f.read()
@@ -1948,7 +1997,7 @@ class Handler(BaseHTTPRequestHandler):
                 msg=f'<div class="panel ok"><h2>Legacy load completed successfully</h2><p>New records loaded: <b>{added}</b>. Existing records skipped: <b>{existing}</b>.</p><table><tr><th>Area</th><th>Added</th><th>Already Present</th></tr>{rows_html}</table></div>'
             else: msg='<div class="panel bad"><h2>Load not imported</h2><p>The workbook was not changed because validation failed.</p><ul>'+''.join(f'<li>{escape(e)}</li>' for e in errors[:100])+'</ul></div>'
         body=f'''<h1>Legacy Data Load</h1>{msg}<div class="panel"><h2>1. Download the template</h2><p>Fill the five sheets: <b>Branches</b>, <b>Customers</b>, <b>Loans</b>, <b>Collections</b> and <b>Expenses</b>. Keep the sheet names and column headers unchanged.</p><a class="linkbtn" href="/legacy_template.xlsx">Download Excel Template</a></div><div class="panel"><h2>2. Upload completed workbook</h2><form method="post" action="/legacy-import" enctype="multipart/form-data"><label>Select Excel file (.xlsx)</label><input type="file" name="legacy_file" accept=".xlsx" required><br><br><button>Validate &amp; Import Legacy Data</button></form><p class="muted"><b>Safety:</b> the application validates the whole workbook first. If validation fails, no records are imported. Re-loading the same legacy references skips existing records instead of creating duplicates.</p></div><div class="panel"><h2>Field rules</h2><ul><li><b>Customer_Code</b> and <b>Loan_Ref</b> are your old-system identifiers.</li><li><b>Payment_Ref</b> and <b>Expense_Ref</b> are used for duplicate protection.</li><li>Dates should be YYYY-MM-DD or real Excel dates.</li><li>For TOPUP loans, use Loan_Type=TOPUP and provide Parent_Loan_Ref where available.</li><li>Historical payments are loaded and allocated against the generated loan schedule by payment date.</li></ul></div>'''
-        send_html(self,page('Legacy Data Load',body))
+        send_html(self,page('Legacy Data Load',body, user=getattr(self, 'user', None)))
 
     def handle_legacy_import(self):
         fields,fn,filedata=multipart_data(self)
@@ -1997,7 +2046,7 @@ class Handler(BaseHTTPRequestHandler):
             </div>
         </div>
         '''
-        send_html(self, page('Backup', body))
+        send_html(self, page('Backup', body, user=getattr(self, 'user', None)))
 
     def download_db_backup(self):
         os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -2050,7 +2099,7 @@ class Handler(BaseHTTPRequestHandler):
                 start_d, end_d = min(f_str, t_str), max(f_str, t_str)
                 label = f'{start_d}_to_{end_d}'
             except ValueError:
-                return send_html(self, page('Invalid Dates', '<div class="panel bad">Please provide valid From and To dates.</div>'), 400)
+                return send_html(self, page('Invalid Dates', '<div class="panel bad">Please provide valid From and To dates.</div>', user=getattr(self, 'user', None)), 400)
 
         c = conn()
         try:
@@ -2187,7 +2236,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(xlsx_bytes)
 
     def search(self,q):
-        c=conn(); rows=c.execute('''SELECT l.id loan_id,c.name,c.mobile,l.loan_type,l.amount,l.total_payable,COALESCE(SUM(p.amount),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN payments p ON p.loan_id=l.id WHERE c.name LIKE ? OR c.mobile LIKE ? OR CAST(l.id AS TEXT)=? GROUP BY l.id ORDER BY l.id DESC''',(f'%{q}%',f'%{q}%',q)).fetchall(); c.close(); trs=''.join(f'<tr><td><a href="/loan/{r["loan_id"]}">#{r["loan_id"]}</a></td><td>{escape(r["name"])}</td><td>{escape(r["mobile"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["amount"])}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["total_payable"]-r["paid"])}</td></tr>' for r in rows); send_html(self,page('Search',f'<h1>Search: {escape(q)}</h1><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Mobile</th><th>Type</th><th>Amount</th><th>Total</th><th>Balance</th></tr>{trs or "<tr><td colspan=\"7\">No results.</td></tr>"}</table></div>'))
+        c=conn(); rows=c.execute('''SELECT l.id loan_id,c.name,c.mobile,l.loan_type,l.amount,l.total_payable,COALESCE(SUM(p.amount),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN payments p ON p.loan_id=l.id WHERE c.name LIKE ? OR c.mobile LIKE ? OR CAST(l.id AS TEXT)=? GROUP BY l.id ORDER BY l.id DESC''',(f'%{q}%',f'%{q}%',q)).fetchall(); c.close(); trs=''.join(f'<tr><td><a href="/loan/{r["loan_id"]}">#{r["loan_id"]}</a></td><td>{escape(r["name"])}</td><td>{escape(r["mobile"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["amount"])}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["total_payable"]-r["paid"])}</td></tr>' for r in rows); send_html(self,page('Search',f'<h1>Search: {escape(q)}</h1><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Mobile</th><th>Type</th><th>Amount</th><th>Total</th><th>Balance</th></tr>{trs or "<tr><td colspan=\"7\">No results.</td></tr>"}</table></div>', user=getattr(self, 'user', None)))
 
     def export_csv(self,kind):
         c=conn(); out=io.StringIO(); w=csv.writer(out)
@@ -2219,13 +2268,7 @@ class Handler(BaseHTTPRequestHandler):
 
 # Initialize database when the application is imported by Vercel
 if os.environ.get('VERCEL'):
-    init_db()
-
-if os.environ.get('VERCEL'):
-    try:
-        init_db()
-    except Exception as e:
-        print(f'VERCEL init_db warning: {e}')
+    ensure_db_once()
 
 if __name__=='__main__':
     os.makedirs(LOG_DIR,exist_ok=True)
