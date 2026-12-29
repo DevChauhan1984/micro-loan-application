@@ -168,8 +168,10 @@ except Exception:
     _TURSO_POOL = None
 
 class _TursoCursor:
-    def __init__(self, rows):
+    def __init__(self, rows, lastrowid=None, rowcount=-1):
         self._rows = rows
+        self.lastrowid = lastrowid
+        self.rowcount = rowcount
     def fetchone(self):
         return self._rows[0] if self._rows else None
     def fetchall(self):
@@ -237,8 +239,20 @@ class TursoConn:
             {'type': 'execute', 'stmt': {'sql': sql, 'args': [self._arg(p) for p in params]}},
             {'type': 'close'},
         ])
-        rows = self._decode_result(results[0])
-        return _TursoCursor(rows)
+        res0 = results[0]
+        rows = self._decode_result(res0)
+        exec_res = (res0.get('response') or {}).get('result') or {}
+        raw_rowid = exec_res.get('last_insert_rowid')
+        try:
+            lastrowid = int(raw_rowid) if raw_rowid is not None else None
+        except (TypeError, ValueError):
+            lastrowid = None
+        raw_rowcount = exec_res.get('affected_row_count')
+        try:
+            rowcount = int(raw_rowcount) if raw_rowcount is not None else len(rows)
+        except (TypeError, ValueError):
+            rowcount = len(rows)
+        return _TursoCursor(rows, lastrowid=lastrowid, rowcount=rowcount)
 
     def executescript(self, script):
         for stmt in script.split(';'):
