@@ -1883,7 +1883,20 @@ def show_login(handler, error=""):
           </div>
           <div class="auth-field">
             <label for="password">Password</label>
-            <input id="password" type="password" name="password" required autocomplete="current-password" placeholder="Enter your password">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input id="password" type="password" name="password" required autocomplete="current-password" placeholder="Enter your password">
+              <button type="button" id="toggle-pw" aria-label="Show password" style="padding:8px 12px;cursor:pointer;white-space:nowrap;">Show</button>
+            </div>
+            <script>(function(){{
+              var b=document.getElementById("toggle-pw"),i=document.getElementById("password");
+              if(!b||!i)return;
+              b.addEventListener("click",function(){{
+                var show=i.type==="password";
+                i.type=show?"text":"password";
+                b.textContent=show?"Hide":"Show";
+                b.setAttribute("aria-label",show?"Hide password":"Show password");
+              }});
+            }})();</script>
           </div>
           <button type="submit" class="auth-btn">Sign In</button>
         </form>
