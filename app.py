@@ -2025,6 +2025,14 @@ class Handler(BaseHTTPRequestHandler):
         shortfall=max(0,money(expected-collected)); pct=(money(collected)/money(expected)*100 if expected else 0); qs=f'?branch={bid}' if bid else ''
         cards=[('Total Amount to Collect',fmt(outstanding),f'/outstanding{qs}'),('Today Expected',fmt(expected),f'/collections{qs}'),('Today Collected',fmt(collected),f'/collections{qs}'),('Today Shortfall',fmt(shortfall),f'/collections{qs}'),('Collection %',f'{pct:.1f}%',f'/collections{qs}'),('3-Day Red Flags',str(flags3),f'/flags/3day{qs}'),('10-Day Monthly Flags',str(flags10),f'/flags/10day{qs}'),('Today Expenses',fmt(exp_today),f'/expenses{qs}')]
         cards_html=''.join(f'<a class="card" href="{href}"><small>{escape(lbl)}</small><div class="big">{escape(val)}</div></a>' for lbl,val,href in cards)
+        try:
+            _tc = conn()
+            try:
+                today_m = today_customer_metrics(_tc, bid, today)
+            finally:
+                _tc.close()
+        except Exception:
+            today_m = {'fresh': 0, 'topup': 0, 'total': 0}
         today_card=(
             render_card_styles()
             + '<div class="card card-split">'
