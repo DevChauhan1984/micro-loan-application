@@ -447,12 +447,19 @@ def fmt(v): return f'₹{money(v):,.2f}'
 
 def delete_form_html(entity, row_id, return_to, label='Delete', confirm_msg='Delete this record?'):
     safe_confirm = confirm_msg.replace("'", "\\'")
+    force_box = (
+        '<label style="margin-left:8px;font-size:12px;">'
+        '<input type="checkbox" name="force" value="1"> Force (wipe imported data)'
+        '</label>'
+        if entity == 'branch' else ''
+    )
     return (
         f'<form method="post" action="/delete" style="display:inline" '
         f'onsubmit="return confirm(\'{safe_confirm}\');">'
         f'<input type="hidden" name="entity" value="{escape(entity)}">'
         f'<input type="hidden" name="id" value="{int(row_id)}">'
         f'<input type="hidden" name="return_to" value="{escape(return_to)}">'
+        f'{force_box}'
         f'<button type="submit" class="btn-danger">{escape(label)}</button>'
         f'</form>'
     )
@@ -1348,15 +1355,39 @@ def delete_entity(c, entity, row_id):
         return True, 'Customer deleted.'
 
     if entity == 'branch':
-        blocked = (
-            c.execute('SELECT 1 FROM customers WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
-            or c.execute('SELECT 1 FROM loans WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
-        )
-        if blocked:
-            return False, 'Cannot delete branch while customers or loans reference it.'
-        c.execute('DELETE FROM branches WHERE id=?', (row_id,))
-        audit(c, 'DELETE', 'BRANCH', row_id, '')
-        return True, 'Branch deleted.'
+        force = str(d.get('force') or d.get('cascade') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+        if not force:
+            blocked = (
+                c.execute('SELECT 1 FROM customers WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
+                or c.execute('SELECT 1 FROM loans WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
+                or c.execute('SELECT 1 FROM payments WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
+                or c.execute('SELECT 1 FROM expenses WHERE branch_id=? LIMIT 1', (row_id,)).fetchone()
+            )
+            if blocked:
+                return False, 'Cannot delete branch while customers, loans, payments, or expenses reference it. Use force/cascade delete for bad Excel imports.'
+            c.execute('DELETE FROM branches WHERE id=?', (row_id,))
+            audit(c, 'DELETE', 'BRANCH', row_id, '')
+            return True, 'Branch deleted.'
+
+        loan_ids = [r['id'] for r in c.execute('SELECT id FROM loans WHERE branch_id=?', (row_id,)).fetchall()]
+        stmts = [('DELETE FROM payments WHERE branch_id=?', (row_id,))]
+        if loan_ids:
+            placeholders = ','.join('?' for _ in loan_ids)
+            stmts.append((f'DELETE FROM schedules WHERE loan_id IN ({placeholders})', tuple(loan_ids)))
+            stmts.append((f'DELETE FROM payments WHERE loan_id IN ({placeholders})', tuple(loan_ids)))
+        stmts.extend([
+            ('DELETE FROM loans WHERE branch_id=?', (row_id,)),
+            ('DELETE FROM customers WHERE branch_id=?', (row_id,)),
+            ('DELETE FROM expenses WHERE branch_id=?', (row_id,)),
+            ('DELETE FROM branches WHERE id=?', (row_id,)),
+        ])
+        if isinstance(c, TursoConn):
+            c.execute_batch(stmts)
+        else:
+            for sql, params in stmts:
+                c.execute(sql, params)
+        audit(c, 'CASCADE_DELETE', 'BRANCH', row_id, f'loans={len(loan_ids)}')
+        return True, 'Branch and its imported records deleted.'
 
     return False, 'Unknown delete target.'
 
