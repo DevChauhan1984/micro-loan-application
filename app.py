@@ -1727,6 +1727,12 @@ def effective_branch(user, requested_bid):
         return requested_bid
     return user.get("branch_id")
 
+def is_readonly_user(user) -> bool:
+    if not user:
+        return False
+    role = user["role"] if isinstance(user, dict) else getattr(user, "role", None)
+    return str(role or "").strip().lower() == "branch_viewer"
+
 def current_user(handler):
     token = get_cookie(handler, SESSION_COOKIE)
     if not token:
@@ -1979,6 +1985,8 @@ class Handler(BaseHTTPRequestHandler):
                 redirect(self, "/login")
                 return
             self.user = user
+            if is_readonly_user(user) and path != "/logout":
+                return send_html(self, page("Forbidden", '<div class="panel bad">Read-only account: write actions are not permitted.</div>', user=user), 403)
             if path in ADMIN_ONLY_POST and user["role"] != "admin":
                 return send_html(self, page("Forbidden", '<div class="panel bad">Admin access required.</div>', user=user), 403)
             if path=='/legacy-import': return self.handle_legacy_import()
