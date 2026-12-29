@@ -2024,7 +2024,22 @@ class Handler(BaseHTTPRequestHandler):
         rows=c.execute(f"SELECT s.*,l.id loan_id,cu.name FROM schedules s JOIN loans l ON l.id=s.loan_id JOIN customers cu ON cu.id=l.customer_id WHERE l.status='ACTIVE' AND s.due_date=?{where} ORDER BY cu.name",(today,)).fetchall(); c.close()
         shortfall=max(0,money(expected-collected)); pct=(money(collected)/money(expected)*100 if expected else 0); qs=f'?branch={bid}' if bid else ''
         cards=[('Total Amount to Collect',fmt(outstanding),f'/outstanding{qs}'),('Today Expected',fmt(expected),f'/collections{qs}'),('Today Collected',fmt(collected),f'/collections{qs}'),('Today Shortfall',fmt(shortfall),f'/collections{qs}'),('Collection %',f'{pct:.1f}%',f'/collections{qs}'),('3-Day Red Flags',str(flags3),f'/flags/3day{qs}'),('10-Day Monthly Flags',str(flags10),f'/flags/10day{qs}'),('Today Expenses',fmt(exp_today),f'/expenses{qs}')]
-        html=''.join(frender_card_styles() + '<div class="card card-split"><div class="card-meta"><small style="color:#64748b;font-weight:600;">Today New Customers</small><div class="big" style="margin:0;line-height:1.1;">' + str(today_m['total']) + '</div></div><div class="card-pills"><a class="stat-pill" href="/customers?added=today&amp;type=fresh">Fresh: ' + str(today_m['fresh']) + '</a><a class="stat-pill" href="/topups?added=today">New Top-Up: ' + str(today_m['topup']) + '</a><a class="stat-pill stat-pill--open" href="/customers?added=today">Open</a></div></div>'
+        cards_html=''.join(f'<a class="card" href="{href}"><small>{escape(lbl)}</small><div class="big">{escape(val)}</div></a>' for lbl,val,href in cards)
+        today_card=(
+            render_card_styles()
+            + '<div class="card card-split">'
+            + '<div class="card-meta"><small style="color:#64748b;font-weight:600;">Today New Customers</small>'
+            + '<div class="big" style="margin:0;line-height:1.1;">' + str(today_m['total']) + '</div></div>'
+            + '<div class="card-pills">'
+            + '<a class="stat-pill" href="/customers?added=today&amp;type=fresh">Fresh: ' + str(today_m['fresh']) + '</a>'
+            + '<a class="stat-pill" href="/topups?added=today">New Top-Up: ' + str(today_m['topup']) + '</a>'
+            + '<a class="stat-pill stat-pill--open" href="/customers?added=today">Open</a>'
+            + '</div></div>'
+        )
+        body=(
+            '<h1>Dashboard — ' + escape(bname) + '</h1>'
+            + '<div class="cards">' + cards_html + '</div>'
+            + today_card
             + overview_panel +
             '<div class="panel"><h2>Today&#39;s Expected Collection vs Actual</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Due Date</th><th>Expected</th><th>Allocated Paid</th><th></th></tr>' + trs + '</table></div></div>'
             '<div class="panel"><h2>Legacy Data Migration</h2><p>Load existing customers, loans, historical collections and expenses from Excel.</p><a class="linkbtn" href="/legacy-import">Open Legacy Load</a> &nbsp; <a href="/legacy_template.xlsx">Download Excel Template</a></div>'
