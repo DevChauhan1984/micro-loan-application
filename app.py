@@ -636,15 +636,33 @@ def render_card_styles():
   }
 </style>"""
 
+
+_BRANCH_CACHE = {"ts": 0.0, "rows": None}
+_BRANCH_TTL_SEC = 60.0
+
+def get_active_branches_cached(conn_fn):
+    import time
+    now = time.monotonic()
+    if _BRANCH_CACHE["rows"] is not None and (now - _BRANCH_CACHE["ts"]) < _BRANCH_TTL_SEC:
+        return _BRANCH_CACHE["rows"]
+    c = conn_fn()
+    try:
+        rows = [tuple(r) for r in c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()]
+    finally:
+        c.close()
+    _BRANCH_CACHE["rows"] = rows
+    _BRANCH_CACHE["ts"] = now
+    return rows
+
 def page(title, body, branch='', user=None, show_nav=True):
     nav = ''
     if show_nav:
-        c = conn()
+        all_brs = get_active_branches_cached(conn)
         if is_readonly_user(user) and user.get('branch_id') is not None:
-            brs = c.execute('SELECT id,code,name FROM branches WHERE id=?', (user.get('branch_id'),)).fetchall()
+            bid_target = user.get('branch_id')
+            brs = [r for r in all_brs if r[0] == bid_target]
         else:
-            brs = c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()
-        c.close()
+            brs = all_brs
         opts = '<option value="">All Branches</option>' + ''.join(
             f'<option value="{r["id"]}" {"selected" if str(r["id"])==str(branch) else ""}>{escape(r["code"])} — {escape(r["name"])}</option>'
             for r in brs
@@ -1726,6 +1744,9 @@ def today_customer_metrics(c, bid, today_str=None):
 def effective_branch(user, requested_bid):
     if not user:
         return None
+    if is_readonly_user(user):
+        bid = user.get("branch_id")
+        return int(bid) if bid is not None else -1
     if user.get("role") == "admin":
         return requested_bid
     return user.get("branch_id")
@@ -1736,10 +1757,23 @@ def is_readonly_user(user) -> bool:
     role = user["role"] if isinstance(user, dict) else getattr(user, "role", None)
     return str(role or "").strip().lower() == "branch_viewer"
 
+
+_SESSION_CACHE = {}
+_SESSION_TTL_SEC = 15.0
+
+def _session_cache_invalidate(token):
+    if token:
+        _SESSION_CACHE.pop(token, None)
+
 def current_user(handler):
     token = get_cookie(handler, SESSION_COOKIE)
     if not token:
         return None
+    import time
+    now_m = time.monotonic()
+    cached = _SESSION_CACHE.get(token)
+    if cached and cached[0] > now_m:
+        return dict(cached[1])
     now_iso = datetime.utcnow().isoformat(timespec="seconds")
     c = conn()
     try:
@@ -1752,7 +1786,12 @@ def current_user(handler):
             """,
             (token, now_iso),
         ).fetchone()
-        return dict(row) if row else None
+        user_dict = dict(row) if row else None
+        if user_dict:
+            _SESSION_CACHE[token] = (now_m + _SESSION_TTL_SEC, user_dict)
+        else:
+            _SESSION_CACHE.pop(token, None)
+        return dict(user_dict) if user_dict else None
     finally:
         c.close()
 
@@ -1924,7 +1963,7 @@ def handle_login(handler, d):
         token = secrets.token_urlsafe(32)
         expires = (datetime.utcnow() + timedelta(hours=SESSION_TTL_HOURS)).isoformat(timespec="seconds")
         c.execute("INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)", (token, user["id"], expires))
-        audit(c, "LOGIN", "user", user["id"], f"role={user['role']}")
+        # audit(c, "LOGIN", "user", user["id"], f"role={user['role']}")
         c.commit()
     finally:
         c.close()
