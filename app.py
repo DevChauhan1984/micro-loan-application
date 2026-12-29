@@ -600,6 +600,55 @@ def render_lion_loader():
     </script>
     """
 
+def render_card_styles():
+    return """<style>
+  .card-split {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .card-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .card-pills {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .stat-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #0f2942;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    border: 1px solid #dbe4ee;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  }
+  .stat-pill:hover {
+    background: #e2ecf7;
+    border-color: #93b4d8;
+    transform: translateY(-1px);
+  }
+  .stat-pill--open {
+    background: #eef4ff;
+    color: #1d4ed8;
+    border-color: #bfdbfe;
+  }
+  .stat-pill--open:hover {
+    background: #dbeafe;
+  }
+</style>"""
+
 def page(title, body, branch='', user=None, show_nav=True):
     nav = ''
     if show_nav:
@@ -1975,36 +2024,7 @@ class Handler(BaseHTTPRequestHandler):
         rows=c.execute(f"SELECT s.*,l.id loan_id,cu.name FROM schedules s JOIN loans l ON l.id=s.loan_id JOIN customers cu ON cu.id=l.customer_id WHERE l.status='ACTIVE' AND s.due_date=?{where} ORDER BY cu.name",(today,)).fetchall(); c.close()
         shortfall=max(0,money(expected-collected)); pct=(money(collected)/money(expected)*100 if expected else 0); qs=f'?branch={bid}' if bid else ''
         cards=[('Total Amount to Collect',fmt(outstanding),f'/outstanding{qs}'),('Today Expected',fmt(expected),f'/collections{qs}'),('Today Collected',fmt(collected),f'/collections{qs}'),('Today Shortfall',fmt(shortfall),f'/collections{qs}'),('Collection %',f'{pct:.1f}%',f'/collections{qs}'),('3-Day Red Flags',str(flags3),f'/flags/3day{qs}'),('10-Day Monthly Flags',str(flags10),f'/flags/10day{qs}'),('Today Expenses',fmt(exp_today),f'/expenses{qs}')]
-        html=''.join(f'<div class="card"><small>{lab}</small><div class="big">{val}</div><a href="{link}">Open</a></div>' for lab,val,link in cards)
-        trs=''.join(f'<tr><td>#{r["loan_id"]}</td><td>{escape(r["name"])}</td><td>{r["due_date"]}</td><td>{fmt(r["expected"])}</td><td>{fmt(r["paid"])}</td><td><a class="linkbtn" href="/loan/{r["loan_id"]}">View</a></td></tr>' for r in rows) or '<tr><td colspan="6">No collection due today.</td></tr>'
-        net_today = money(collected - exp_today)
-        max_metric = max(money(disb), money(allcol), money(exp_month), abs(net_today), 1.0)
-        bars_data = [
-            ('Total Disbursed', fmt(disb), min(100, round(money(disb) / max_metric * 100, 1)), '#1976b8'),
-            ('Total Collected', fmt(allcol), min(100, round(money(allcol) / max_metric * 100, 1)), '#2e7d32'),
-            ('Month Expenses', fmt(exp_month), min(100, round(money(exp_month) / max_metric * 100, 1)), '#ed6c02'),
-            ('Net Today', fmt(net_today), min(100, round(abs(net_today) / max_metric * 100, 1)), '#2e7d32' if net_today >= 0 else '#c62828'),
-        ]
-        bars_html = ''.join(
-            f'<div class="bar-item">'
-            f'<div class="bar-row-head"><span>{label}</span><span>{val_str}</span></div>'
-            f'<div class="bar-track"><div class="bar-fill" style="width:{pct_w}%;background:{color};"></div></div>'
-            f'</div>'
-            for label, val_str, pct_w, color in bars_data
-        )
-        overview_panel = (
-            f'<div class="panel">'
-            f'<h2>Portfolio &amp; Cashflow Overview</h2>'
-            f'<div class="chart-box">'
-            f'<div class="chart-kpi"><small>Active Loans</small><div class="num">{active}</div><span class="muted">Currently running accounts</span></div>'
-            f'<div class="bar-list">{bars_html}</div>'
-            f'</div>'
-            f'</div>'
-        )
-        today_m = today_customer_metrics(c, bid) if 'c' in locals() and 'bid' in locals() else {'fresh': 0, 'topup': 0, 'total': 0}
-        body = (
-            '<h1>Dashboard — ' + escape(bname) + '</h1>'
-            '<div class="cards">' + html + '<div class="card"><a href="/customers?added=today" style="text-decoration:none;color:inherit;display:block;"><small>Today New Customers</small><div class="big">' + str(today_m['total']) + '</div></a><div class="muted" style="font-size:12px;margin-top:4px;"><a href="/customers?added=today&amp;type=fresh">Fresh: ' + str(today_m['fresh']) + '</a> &middot; <a href="/topups?added=today">New Top-Up: ' + str(today_m['topup']) + '</a></div></div></div>'
+        html=''.join(frender_card_styles() + '<div class="card card-split"><div class="card-meta"><small style="color:#64748b;font-weight:600;">Today New Customers</small><div class="big" style="margin:0;line-height:1.1;">' + str(today_m['total']) + '</div></div><div class="card-pills"><a class="stat-pill" href="/customers?added=today&amp;type=fresh">Fresh: ' + str(today_m['fresh']) + '</a><a class="stat-pill" href="/topups?added=today">New Top-Up: ' + str(today_m['topup']) + '</a><a class="stat-pill stat-pill--open" href="/customers?added=today">Open</a></div></div>'
             + overview_panel +
             '<div class="panel"><h2>Today&#39;s Expected Collection vs Actual</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Due Date</th><th>Expected</th><th>Allocated Paid</th><th></th></tr>' + trs + '</table></div></div>'
             '<div class="panel"><h2>Legacy Data Migration</h2><p>Load existing customers, loans, historical collections and expenses from Excel.</p><a class="linkbtn" href="/legacy-import">Open Legacy Load</a> &nbsp; <a href="/legacy_template.xlsx">Download Excel Template</a></div>'
