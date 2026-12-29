@@ -318,7 +318,8 @@ def seed_default_users(c):
     admin_pass = os.getenv("APP_ADMIN_PASS") or "ChangeMe@123"
     staff_user = (os.getenv("APP_STAFF_USER") or "staff").strip()
     staff_pass = os.getenv("APP_STAFF_PASS") or "Staff@123"
-    main_id = c.execute("SELECT id FROM branches WHERE code='MAIN'").fetchone()["id"]
+    row_main = c.execute("SELECT id FROM branches WHERE code='B01' ORDER BY id LIMIT 1").fetchone() or c.execute("SELECT id FROM branches ORDER BY id LIMIT 1").fetchone()
+    main_id = row_main["id"] if row_main else None
     c.execute(
         "INSERT OR IGNORE INTO users(username,password_hash,role,branch_id,active) VALUES(?,?,?,?,1)",
         (admin_user, hash_password(admin_pass), "admin", None),
@@ -373,12 +374,13 @@ def init_db():
     addcol('customers','branch_id','INTEGER'); addcol('customers','active','INTEGER DEFAULT 1'); addcol('loans','branch_id','INTEGER');
     c.execute('UPDATE customers SET active=1 WHERE active IS NULL')
     addcol('payments','branch_id','INTEGER'); addcol('expenses','branch_id','INTEGER')
-    c.execute("INSERT OR IGNORE INTO branches(code,name) VALUES('MAIN','Main Branch')")
-    main=c.execute("SELECT id FROM branches WHERE code='MAIN'").fetchone()['id']
-    c.execute('UPDATE customers SET branch_id=? WHERE branch_id IS NULL',(main,))
+    row_main = c.execute("SELECT id FROM branches WHERE code='B01' ORDER BY id LIMIT 1").fetchone() or c.execute("SELECT id FROM branches ORDER BY id LIMIT 1").fetchone()
+    if row_main:
+        main = row_main['id']
+        c.execute('UPDATE customers SET branch_id=? WHERE branch_id IS NULL', (main,))
+        c.execute('UPDATE expenses SET branch_id=? WHERE branch_id IS NULL', (main,))
     c.execute('UPDATE loans SET branch_id=(SELECT branch_id FROM customers WHERE customers.id=loans.customer_id) WHERE branch_id IS NULL')
     c.execute('UPDATE payments SET branch_id=(SELECT branch_id FROM loans WHERE loans.id=payments.loan_id) WHERE branch_id IS NULL')
-    c.execute('UPDATE expenses SET branch_id=? WHERE branch_id IS NULL',(main,))
 
 
 def audit(c,action,entity,eid,details): c.execute('INSERT INTO audit_log(action,entity,entity_id,details) VALUES(?,?,?,?)',(action,entity,eid,details))
@@ -2612,7 +2614,7 @@ class Handler(BaseHTTPRequestHandler):
                 [
                     cust_code[cu['id']],
                     cu['name'],
-                    bcode_by_id.get(cu['branch_id'], 'MAIN'),
+                    bcode_by_id.get(cu['branch_id'], 'B01'),
                     cu['mobile'] or '',
                     cu['whatsapp'] or '',
                     cu['address'] or '',
@@ -2659,7 +2661,7 @@ class Handler(BaseHTTPRequestHandler):
                 [
                     e['legacy_ref'] or f'EXP-{e["id"]:05d}',
                     e['expense_date'],
-                    bcode_by_id.get(e['branch_id'], 'MAIN'),
+                    bcode_by_id.get(e['branch_id'], 'B01'),
                     e['category'],
                     e['amount'],
                     e['mode'] or 'Cash',
