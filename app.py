@@ -464,9 +464,30 @@ def delete_form_html(entity, row_id, return_to, label='Delete', confirm_msg='Del
         f'</form>'
     )
 
+def purge_all_html(entity, return_to, label='Delete All'):
+    entity_key = 'all_branches' if entity == 'branch' else 'all_customers'
+    prompt = f'Type DELETE ALL to permanently wipe every {entity} record and linked history:'
+    return (
+        f'<form method="post" action="/delete" style="display:inline-flex;gap:6px;align-items:center;" '
+        f'onsubmit="var v=prompt(\'{prompt}\'); if(v!==\'DELETE ALL\'){{alert(\'Cancelled.\');return false;}} this.confirm_all.value=v; return true;">'
+        f'<input type="hidden" name="entity" value="{escape(entity_key)}">'
+        f'<input type="hidden" name="id" value="0">'
+        f'<input type="hidden" name="return_to" value="{escape(return_to)}">'
+        f'<input type="hidden" name="confirm_all" value="">'
+        f'<button type="submit" class="btn-danger">{escape(label)}</button>'
+        f'</form>'
+    )
+
 def page(title, body, branch='', user=None, show_nav=True):
     nav = ''
     if show_nav:
+        if entity in ('all_branches', 'all_customers'):
+            u = getattr(self, 'user', None) or {}
+            if u.get('role') != 'admin':
+                return redirect(self, return_to)
+            if (d.get('confirm_all') or '').strip() != 'DELETE ALL':
+                return redirect(self, return_to)
+
         c = conn()
         brs = c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()
         c.close()
@@ -1411,6 +1432,54 @@ def delete_entity(c, entity, row_id, d=None):
         audit(c, 'CASCADE_DELETE', 'BRANCH', row_id, f'customers={len(cust_ids)},loans={len(loan_ids)}')
         return True, 'Branch and its imported records deleted.'
 
+    if entity == 'all_branches':
+        d = d or {}
+        if (d.get('confirm_all') or '').strip() != 'DELETE ALL':
+            return False, 'Confirmation mismatch. Type DELETE ALL to purge all branches.'
+        counts = {
+            'branches': c.execute('SELECT COUNT(*) AS n FROM branches').fetchone()['n'],
+            'customers': c.execute('SELECT COUNT(*) AS n FROM customers').fetchone()['n'],
+            'loans': c.execute('SELECT COUNT(*) AS n FROM loans').fetchone()['n'],
+        }
+        stmts = [
+            ('DELETE FROM schedules', ()),
+            ('DELETE FROM payments', ()),
+            ('DELETE FROM loans', ()),
+            ('DELETE FROM customers', ()),
+            ('DELETE FROM expenses', ()),
+            ('UPDATE users SET branch_id=NULL', ()),
+            ('DELETE FROM branches', ()),
+        ]
+        if isinstance(c, TursoConn):
+            c.execute_batch(stmts)
+        else:
+            for sql, params in stmts:
+                c.execute(sql, params)
+        audit(c, 'PURGE_ALL', 'BRANCH', 0, f"branches={counts['branches']},customers={counts['customers']},loans={counts['loans']}")
+        return True, 'All branches and linked records deleted.'
+
+    if entity == 'all_customers':
+        d = d or {}
+        if (d.get('confirm_all') or '').strip() != 'DELETE ALL':
+            return False, 'Confirmation mismatch. Type DELETE ALL to purge all customers.'
+        counts = {
+            'customers': c.execute('SELECT COUNT(*) AS n FROM customers').fetchone()['n'],
+            'loans': c.execute('SELECT COUNT(*) AS n FROM loans').fetchone()['n'],
+        }
+        stmts = [
+            ('DELETE FROM schedules', ()),
+            ('DELETE FROM payments', ()),
+            ('DELETE FROM loans', ()),
+            ('DELETE FROM customers', ()),
+        ]
+        if isinstance(c, TursoConn):
+            c.execute_batch(stmts)
+        else:
+            for sql, params in stmts:
+                c.execute(sql, params)
+        audit(c, 'PURGE_ALL', 'CUSTOMER', 0, f"customers={counts['customers']},loans={counts['loans']}")
+        return True, 'All customers and linked loans/payments deleted.'
+
     return False, 'Unknown delete target.'
 
 def import_legacy(data_bytes):
@@ -1792,6 +1861,8 @@ class Handler(BaseHTTPRequestHandler):
         c=conn(); rows=c.execute('SELECT * FROM branches ORDER BY name').fetchall(); c.close()
         trs=''.join(f'<tr><td>{escape(r["code"])}</td><td>{escape(r["name"])}</td><td>{escape(r["address"] or "")}</td><td>{escape(r["manager"] or "")}</td><td>{"Active" if r["active"] else "Inactive"}</td><td>{delete_form_html("branch", r["id"], "/branches", label="Delete", confirm_msg="Delete this branch? Blocked if customers or loans reference it.")}</td></tr>' for r in rows)
         body=f'<h1>Branch Master</h1><div class="panel"><p>Create and maintain branch master data.</p><form method="post" action="/branches" class="grid"><div><label>Branch Code*</label><input name="code" required></div><div><label>Branch Name*</label><input name="name" required></div><div><label>Address</label><input name="address"><label>Manager</label><input name="manager"><label>&nbsp;</label><button>Add Branch</button></div></form></div><div class="panel"><table><tr><th>Code</th><th>Name</th><th>Address</th><th>Manager</th><th>Status</th><th>Actions</th></tr>{trs}</table></div>'
+        if (getattr(self, 'user', None) or {}).get('role') == 'admin':
+            body += '<div class="panel" style="margin-top:12px">' + purge_all_html('branch', '/branches', 'Delete All Branches') + '</div>'
         send_html(self,page('Branches',body, user=getattr(self, 'user', None)))
 
     def add_branch(self,d):
@@ -1829,7 +1900,7 @@ class Handler(BaseHTTPRequestHandler):
         filter_form=f'<form method="get" action="/customers" style="display:flex;gap:10px;align-items:center;max-width:360px"><label style="margin:0">Show status</label><select name="status" onchange="this.form.submit()">{filter_opts}</select>'
         if bid: filter_form+=f'<input type="hidden" name="branch" value="{bid}">'
         filter_form+='</form>'
-        body=f'<h1>Customers — {escape(bname)}</h1><div class="panel"><form method="post" action="/customers" class="grid"><div><label>Name*</label><input name="name" required><label>Branch*</label><select name="branch_id" required>{opts}</select></div><div><label>Mobile</label><input name="mobile"><label>WhatsApp</label><input name="whatsapp"></div><div><label>Address</label><input name="address"><label>Notes</label><textarea name="notes"></textarea><label>&nbsp;</label><button>Add Customer</button></div></form><p class="muted">Branch is mandatory. Loans and collections inherit the customer branch.</p></div><div class="panel"><h2>Customer Register</h2>{filter_form}<div class="tablewrap"><table><tr><th>Name</th><th>Branch</th><th>Mobile</th><th>WhatsApp</th><th>Address</th><th>Notes</th><th>Status</th><th>Actions</th></tr>{trs}</table></div></div>'
+        body=f'<h1>Customers — {escape(bname)}</h1><div class="panel"><form method="post" action="/customers" class="grid"><div><label>Name*</label><input name="name" required><label>Branch*</label><select name="branch_id" required>{opts}</select></div><div><label>Mobile</label><input name="mobile"><label>WhatsApp</label><input name="whatsapp"></div><div><label>Address</label><input name="address"><label>Notes</label><textarea name="notes"></textarea><label>&nbsp;</label><button>Add Customer</button></div></form><p class="muted">Branch is mandatory. Loans and collections inherit the customer branch.</p></div>{purge_all_html('customer', '/customers', 'Delete All Customers') if (getattr(self,'user',None) or {}).get('role')=='admin' else ''}<div class="panel"><h2>Customer Register</h2>{filter_form}<div class="tablewrap"><table><tr><th>Name</th><th>Branch</th><th>Mobile</th><th>WhatsApp</th><th>Address</th><th>Notes</th><th>Status</th><th>Actions</th></tr>{trs}</table></div></div>'
         send_html(self,page('Customers',body,bid, user=getattr(self, 'user', None)))
 
     def edit_customer_page(self,cid):
