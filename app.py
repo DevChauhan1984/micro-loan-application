@@ -161,6 +161,20 @@ class TursoCursor:
         return self._rows
 
 
+try:
+    import urllib3 as _urllib3
+    _TURSO_POOL = _urllib3.PoolManager(maxsize=8, retries=False, timeout=_urllib3.Timeout(connect=5.0, read=15.0))
+except Exception:
+    _TURSO_POOL = None
+
+class _TursoCursor:
+    def __init__(self, rows):
+        self._rows = rows
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+    def fetchall(self):
+        return list(self._rows)
+
 class TursoConn:
     def __init__(self, url, token):
         base = url.rstrip('/')
@@ -180,34 +194,51 @@ class TursoConn:
             return {'type': 'float', 'value': v}
         return {'type': 'text', 'value': str(v)}
 
-    def execute(self, sql, params=()):
-        body = json.dumps({
-            'requests': [
-                {'type': 'execute', 'stmt': {'sql': sql, 'args': [self._arg(p) for p in params]}},
-                {'type': 'close'},
-            ]
-        }).encode('utf-8')
-        req = urllib.request.Request(
-            self.pipeline_url,
-            data=body,
-            method='POST',
-            headers={
-                'Authorization': f'Bearer {self.token}',
-                'Content-Type': 'application/json',
-            },
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode('utf-8'))
-        res = payload['results'][0]
+
+    def _post_pipeline(self, requests):
+        payload = json.dumps({'requests': requests}).encode('utf-8')
+        headers = {
+            'Authorization': f'Bearer {self.token}',
+            'Content-Type': 'application/json',
+            'Connection': 'keep-alive',
+        }
+        if _TURSO_POOL is not None:
+            resp = _TURSO_POOL.urlopen('POST', self.pipeline_url, body=payload, headers=headers)
+            if resp.status >= 400:
+                raise RuntimeError(f'Turso HTTP {resp.status}: {resp.data.decode("utf-8", "replace")}')
+            data = json.loads(resp.data.decode('utf-8'))
+        else:
+            req = urllib.request.Request(self.pipeline_url, data=payload, headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+        return data.get('results', [])
+
+    @staticmethod
+    def _decode_result(res):
         if res.get('type') == 'error':
             raise RuntimeError(res['error'].get('message', 'Turso SQL error'))
         exec_res = res['response']['result']
         cols = [c['name'] for c in exec_res.get('cols', [])]
         rows = [
-            [None if cell.get('type') == 'null' else (int(cell['value']) if cell.get('type') == 'integer' else (float(cell['value']) if cell.get('type') == 'float' else cell.get('value'))) for cell in r]
+            {
+                cols[i]: (
+                    None if cell.get('type') == 'null'
+                    else (int(cell['value']) if cell.get('type') == 'integer'
+                    else (float(cell['value']) if cell.get('type') == 'float' else cell['value']))
+                )
+                for i, cell in enumerate(r)
+            }
             for r in exec_res.get('rows', [])
         ]
-        return TursoCursor(cols, rows, lastrowid=exec_res.get('last_insert_rowid'), rowcount=exec_res.get('affected_row_count', -1))
+        return rows
+
+    def execute(self, sql, params=()):
+        results = self._post_pipeline([
+            {'type': 'execute', 'stmt': {'sql': sql, 'args': [self._arg(p) for p in params]}},
+            {'type': 'close'},
+        ])
+        rows = self._decode_result(results[0])
+        return _TursoCursor(rows)
 
     def executescript(self, script):
         for stmt in script.split(';'):
@@ -271,6 +302,31 @@ class TursoConn:
                 raise RuntimeError(r['error'].get('message', 'Turso batch SQL error'))
         return results
 
+
+    def execute_many(self, statements):
+        if not statements:
+            return []
+        reqs = [
+            {'type': 'execute', 'stmt': {'sql': sql, 'args': [self._arg(v) for v in params]}}
+            for sql, params in statements
+        ]
+        reqs.append({'type': 'close'})
+        payload = json.dumps({'requests': reqs}).encode('utf-8')
+        headers = {
+            'Authorization': f'Bearer {self.token}',
+            'Content-Type': 'application/json',
+            'Connection': 'keep-alive',
+        }
+        if _TURSO_POOL is not None:
+            resp = _TURSO_POOL.urlopen('POST', self.pipeline_url, body=payload, headers=headers)
+            if resp.status >= 400:
+                raise RuntimeError(f'Turso HTTP {resp.status}: {resp.data.decode("utf-8", "replace")}')
+            data = json.loads(resp.data.decode('utf-8'))
+        else:
+            req = urllib.request.Request(self.pipeline_url, data=payload, headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+        return data.get('results', [])
 
 def conn():
     url = (TURSO_DATABASE_URL or os.getenv("TURSO_DATABASE_URL", "")).strip()
