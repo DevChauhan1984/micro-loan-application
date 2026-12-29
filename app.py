@@ -478,6 +478,25 @@ def purge_all_html(entity, return_to, label='Delete All'):
         f'</form>'
     )
 
+
+def render_auth_controls(user):
+    u = user or {}
+    uname = (u.get("username") or "").strip()
+    if not uname:
+        return ""
+    import html as _html
+    safe_u = _html.escape(uname)
+    role = _html.escape(str(u.get("role") or ""))
+    role_tag = f' <span style="opacity:.8;font-size:12px;">({role})</span>' if role else ""
+    return (
+        f'<div class="auth-box" style="display:inline-flex;align-items:center;gap:8px;margin-left:auto;margin-right:12px;color:#fff;font-size:13px;white-space:nowrap;">'
+        f'<span>Signed in: <strong>{safe_u}</strong>{role_tag}</span>'
+        f'<form method="POST" action="/logout" style="display:inline;margin:0;">'
+        f'<button type="submit" style="background:rgba(255,255,255,.16);color:#fff;border:1px solid rgba(255,255,255,.35);border-radius:6px;padding:5px 10px;cursor:pointer;font-size:12px;">Logout</button>'
+        f'</form>'
+        f'</div>'
+    )
+
 def page(title, body, branch='', user=None, show_nav=True):
     nav = ''
     if show_nav:
@@ -1739,6 +1758,12 @@ def handle_logout(handler):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def do_GET(self):
+        if self.path.split("?", 1)[0] == "/logout":
+            self.send_response(302)
+            self.send_header("Location", "/login")
+            self.send_header("Set-Cookie", "session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+            self.end_headers()
+            return
         p=urlparse(self.path)
         path = p.path
         if path == "/favicon.ico":
