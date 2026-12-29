@@ -298,7 +298,10 @@ def get_active_branches():
         return _BRANCH_CACHE['rows']
     c = conn()
     try:
-        rows = [tuple(r) for r in c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()]
+        rows = [
+            (dict(r) if isinstance(r, dict) or hasattr(r, 'keys') else {'id': r[0], 'code': r[1], 'name': r[2]})
+            for r in c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY name').fetchall()
+        ]
     finally:
         c.close()
     _BRANCH_CACHE['ts'] = now
@@ -660,11 +663,11 @@ def page(title, body, branch='', user=None, show_nav=True):
         all_brs = get_active_branches_cached(conn)
         if is_readonly_user(user) and user.get('branch_id') is not None:
             bid_target = user.get('branch_id')
-            brs = [r for r in all_brs if r[0] == bid_target]
+            brs = [r for r in all_brs if (r['id'] if isinstance(r, dict) else r[0]) == bid_target]
         else:
             brs = all_brs
         opts = '<option value="">All Branches</option>' + ''.join(
-            f'<option value="{r["id"]}" {"selected" if str(r["id"])==str(branch) else ""}>{escape(r["code"])} — {escape(r["name"])}</option>'
+            f'<option value="{r["id"] if isinstance(r, dict) else r[0]}" {"selected" if str(r["id"] if isinstance(r, dict) else r[0])==str(branch) else ""}>{escape(str(r["code"] if isinstance(r, dict) else r[1]))} — {escape(str(r["name"] if isinstance(r, dict) else r[2]))}</option>'
             for r in brs
         )
         role_badge = (f'<span class="nav-auth" style="display:inline-flex;align-items:center;gap:8px;margin-left:auto;color:#fff;font-size:13px;white-space:nowrap;"><span class="nav-user">{escape(user["username"])} ({escape(user["role"])})</span><a href="/logout" style="background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.4);border-radius:6px;padding:4px 10px;text-decoration:none;font-size:12px;">Logout</a></span>' if user else '')
