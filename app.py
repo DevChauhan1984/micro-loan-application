@@ -613,66 +613,67 @@ def render_auth_controls(user):
 
 def render_lion_loader():
     return """
-    <div id="lion-loader" class="lion-loader is-active" aria-hidden="true">
-      <div class="lion-loader-card">
-        <div class="lion-track">
-          <svg class="lion-svg" viewBox="0 0 220 90" width="220" height="90" role="img" aria-label="Loading">
-            <line class="lion-ground" x1="10" y1="78" x2="210" y2="78" />
-            <g class="lion-body-group">
-              <path class="lion-tail" d="M56 48 Q30 34 24 18" fill="none" stroke="#c26d1f" stroke-width="4.5" stroke-linecap="round" />
-              <circle class="lion-tail-tuft" cx="23" cy="17" r="5" fill="#6b3410" />
-              <g class="lion-leg-back-l">
-                <path d="M68 54 L54 76" stroke="#b85d19" stroke-width="8" stroke-linecap="round" />
-              </g>
-              <g class="lion-leg-back-r">
-                <path d="M76 54 L88 76" stroke="#d47a2a" stroke-width="8" stroke-linecap="round" />
-              </g>
-              <ellipse cx="96" cy="48" rx="34" ry="17" fill="#d9822b" />
-              <g class="lion-leg-front-l">
-                <path d="M122 54 L138 76" stroke="#b85d19" stroke-width="8" stroke-linecap="round" />
-              </g>
-              <g class="lion-leg-front-r">
-                <path d="M128 52 L116 76" stroke="#e08d38" stroke-width="8" stroke-linecap="round" />
-              </g>
-              <circle cx="138" cy="42" r="22" fill="#7c3a12" />
-              <circle cx="147" cy="40" r="15" fill="#e08d38" />
-              <circle cx="141" cy="27" r="5.5" fill="#c26d1f" />
-              <circle cx="154" cy="36" r="2.3" fill="#1f1610" />
-              <path d="M159 42 Q164 44 159 47" fill="none" stroke="#4a250b" stroke-width="2.2" stroke-linecap="round" />
-            </g>
-          </svg>
+    <div id="lion-loader" class="lion-loader" role="status" aria-live="polite" aria-busy="false">
+      <div class="lion-loader-card mlm-loader-card">
+        <div class="mlm-loader-top">
+          <span class="mlm-pulse-dot" aria-hidden="true"></span>
+          <span class="lion-label">Syncing ledger...</span>
         </div>
-        <div class="lion-label">Loading...</div>
+        <div class="mlm-bar-track" aria-hidden="true">
+          <div class="mlm-bar-fill"></div>
+        </div>
+        <div class="mlm-loader-sub">Please wait, do not close this tab</div>
       </div>
-    </div>
+    
     <style>
       .lion-loader {
         position: fixed; inset: 0; z-index: 99999;
         display: flex; align-items: center; justify-content: center;
-        background: rgba(10, 37, 64, 0.72); backdrop-filter: blur(3px);
+        background: rgba(10, 37, 64, 0.72); backdrop-filter: blur(4px);
         opacity: 0; visibility: hidden; pointer-events: none;
         transition: opacity 0.18s ease, visibility 0.18s ease;
       }
       .lion-loader.is-active { opacity: 1; visibility: visible; pointer-events: auto; }
-      .lion-loader-card {
-        display: flex; flex-direction: column; align-items: center; gap: 6px;
-        padding: 16px 24px; border-radius: 14px; background: #0f2942;
-        border: 1px solid rgba(255, 255, 255, 0.18); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+      .mlm-loader-card {
+        width: min(330px, calc(100vw - 32px));
+        padding: 18px 20px;
+        border-radius: 14px;
+        background: #0b243b;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.42);
+        color: #f1f5f9;
       }
-      .lion-ground {
-        stroke: rgba(255, 255, 255, 0.35); stroke-width: 3; stroke-dasharray: 14 10;
-        animation: lion-ground-scroll 0.45s linear infinite;
+      .mlm-loader-top { display: flex; align-items: center; gap: 10px; }
+      .lion-label { font-size: 14px; font-weight: 600; letter-spacing: 0.01em; color: #f8fafc; }
+      .mlm-pulse-dot {
+        width: 9px; height: 9px; border-radius: 999px; flex: 0 0 auto;
+        background: #38bdf8;
+        animation: mlmPulse 1.4s ease-out infinite;
       }
-      .lion-body-group { transform-origin: 110px 48px; animation: lion-gallop 0.42s ease-in-out infinite; }
-      .lion-leg-front-l, .lion-leg-back-r { transform-origin: 122px 54px; animation: lion-stride-a 0.42s ease-in-out infinite; }
-      .lion-leg-front-r, .lion-leg-back-l { transform-origin: 76px 54px; animation: lion-stride-b 0.42s ease-in-out infinite; }
-      .lion-tail { transform-origin: 56px 48px; animation: lion-tail-swish 0.42s ease-in-out infinite; }
-      .lion-label { color: #f4f7fa; font-size: 13px; letter-spacing: 0.06em; font-weight: 600; }
-      @keyframes lion-gallop { 0%, 100% { transform: translateY(0px) rotate(-2deg); } 50% { transform: translateY(-6px) rotate(2deg); } }
-      @keyframes lion-stride-a { 0%, 100% { transform: rotate(24deg); } 50% { transform: rotate(-26deg); } }
-      @keyframes lion-stride-b { 0%, 100% { transform: rotate(-26deg); } 50% { transform: rotate(24deg); } }
-      @keyframes lion-tail-swish { 0%, 100% { transform: rotate(-10deg); } 50% { transform: rotate(14deg); } }
-      @keyframes lion-ground-scroll { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -48; } }
+      .mlm-bar-track {
+        position: relative; height: 4px; margin-top: 14px;
+        border-radius: 999px; overflow: hidden;
+        background: rgba(148, 163, 184, 0.22);
+      }
+      .mlm-bar-fill {
+        position: absolute; inset: 0 auto 0 0; width: 40%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #38bdf8, #34d399);
+        animation: mlmSlide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      .mlm-loader-sub { margin-top: 10px; font-size: 12px; color: #94a3b8; }
+      @keyframes mlmSlide {
+        0% { transform: translateX(-115%); }
+        100% { transform: translateX(310%); }
+      }
+      @keyframes mlmPulse {
+        0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.65); }
+        70% { box-shadow: 0 0 0 8px rgba(56, 189, 248, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .mlm-pulse-dot, .mlm-bar-fill { animation: none; }
+      }
     </style>
     <script>
       (function () {
