@@ -1598,7 +1598,8 @@ def validate_legacy(data,c):
         try:
             if float(r['Loan_Amount'])<=0 or float(r['Total_Payable'])<=0 or int(float(r['Duration_Days']))<=0: raise ValueError
         except: errors.append(f'Loans row {i}: Loan_Amount, Total_Payable and Duration_Days must be positive numbers.')
-        try: date.fromisoformat(excel_date(r['Start_Date']))
+        try:
+            if str(r['Start_Date']).strip().lower() not in {'na','n/a'}: date.fromisoformat(excel_date(r['Start_Date']))
         except: errors.append(f'Loans row {i}: invalid Start_Date {r["Start_Date"]}.')
         if r['Interest_Type'] not in ('Flat Interest','Percentage','Flat Total','Reducing Balance'): errors.append(f'Loans row {i}: invalid Interest_Type.')
         if r['Frequency'] not in ('Daily','Weekly','Monthly'): errors.append(f'Loans row {i}: invalid Frequency.')
@@ -1611,7 +1612,7 @@ def validate_legacy(data,c):
         pay_refs.add(ref)
         if lr not in loan_refs and lr not in existing_loan: errors.append(f'Collections row {i}: Loan_Ref {lr} not found in Loans sheet or existing database.')
         try:
-            date.fromisoformat(excel_date(r['Payment_Date']))
+            None if str(r['Payment_Date']).strip().lower() in {'na','n/a'} else date.fromisoformat(excel_date(r['Payment_Date']))
             if float(r['Amount'])<=0: raise ValueError
         except: errors.append(f'Collections row {i}: Payment_Date and Amount are invalid.')
         if r['Mode'] not in ('Cash','UPI','Bank','Other'): errors.append(f'Collections row {i}: invalid Mode.')
@@ -1620,7 +1621,7 @@ def validate_legacy(data,c):
         if r['Expense_Ref'] in exp_refs: errors.append(f'Expenses row {i}: duplicate Expense_Ref {r["Expense_Ref"]}.')
         exp_refs.add(r['Expense_Ref'])
         try:
-            date.fromisoformat(excel_date(r['Expense_Date']))
+            None if str(r['Expense_Date']).strip().lower() in {'na','n/a'} else date.fromisoformat(excel_date(r['Expense_Date']))
             if float(r['Amount'])<=0: raise ValueError
         except: errors.append(f'Expenses row {i}: Expense_Date and Amount are invalid.')
         if r['Mode'] not in ('Cash','UPI','Bank','Other'): errors.append(f'Expenses row {i}: invalid Mode.')
