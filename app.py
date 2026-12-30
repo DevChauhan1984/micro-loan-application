@@ -1815,6 +1815,14 @@ def delete_entity(c, entity, row_id, d=None):
 
     return False, 'Unknown delete target.'
 
+def _import_date(val, fallback_today=False):
+    parsed = _clean_date(val, default='N/A')
+    if parsed == 'N/A':
+        return 'N/A'
+    if parsed is None:
+        return date.today().isoformat() if fallback_today else 'N/A'
+    return parsed
+
 def import_legacy(data_bytes):
     data=read_xlsx(data_bytes); c=conn(); rows,errors=validate_legacy(data,c)
     if errors: c.close(); return False,errors,{k:len(v) for k,v in rows.items()}
@@ -1822,35 +1830,49 @@ def import_legacy(data_bytes):
     try:
         brmap={r['code']:r['id'] for r in c.execute('SELECT code,id FROM branches').fetchall()}
         for r in rows['Branches']:
-            code=r['Branch_Code'].upper()
+            code=_clean_cell(r['Branch_Code'], 'N/A').upper()
             if code not in brmap:
-                cur=c.execute('INSERT INTO branches(code,name,address,manager) VALUES(?,?,?,?)',(code,r['Branch_Name'],r['Address'],r['Manager'])); brmap[code]=cur.lastrowid; audit(c,'IMPORT','BRANCH',cur.lastrowid,f'code={code}')
+                cur=c.execute('INSERT INTO branches(code,name,address,manager) VALUES(?,?,?,?)',(code,_clean_cell(r['Branch_Name'], 'N/A'),_clean_cell(r['Address'], 'N/A'),_clean_cell(r['Manager'], 'N/A')))
+                brmap[code]=cur.lastrowid; audit(c,'IMPORT','BRANCH',cur.lastrowid,f'code={code}')
         custmap={r['legacy_code']:r['id'] for r in c.execute('SELECT legacy_code,id FROM customers WHERE legacy_code IS NOT NULL').fetchall()}
         for r in rows['Customers']:
             if r['Customer_Code'] in custmap: counts['customers_existing']+=1; continue
-            cur=c.execute('INSERT INTO customers(name,mobile,whatsapp,address,notes,branch_id,legacy_code) VALUES(?,?,?,?,?,?,?)',(r['Customer_Name'],r['Mobile'],r['WhatsApp'],r['Address'],r['Notes'],brmap[r['Branch_Code'].upper()],r['Customer_Code'])); custmap[r['Customer_Code']]=cur.lastrowid; counts['customers_added']+=1; audit(c,'IMPORT','CUSTOMER',cur.lastrowid,f'legacy_code={r["Customer_Code"]}')
+            cur=c.execute('INSERT INTO customers(name,mobile,whatsapp,address,notes,branch_id,legacy_code) VALUES(?,?,?,?,?,?,?)',(_clean_cell(r['Customer_Name'], 'N/A'),_clean_cell(r['Mobile'], 'N/A'),_clean_cell(r['WhatsApp'], 'N/A'),_clean_cell(r['Address'], 'N/A'),_clean_cell(r['Notes'], 'N/A'),brmap[_clean_cell(r['Branch_Code'], 'N/A').upper()],r['Customer_Code']))
+            custmap[r['Customer_Code']]=cur.lastrowid; counts['customers_added']+=1; audit(c,'IMPORT','CUSTOMER',cur.lastrowid,f'legacy_code={r["Customer_Code"]}')
         loanmap={r['legacy_ref']:r['id'] for r in c.execute('SELECT legacy_ref,id FROM loans WHERE legacy_ref IS NOT NULL').fetchall()}
         for r in rows['Loans']:
             if r['Loan_Ref'] in loanmap: counts['loans_existing']+=1; continue
-            cc=custmap[r['Customer_Code']]; cust=c.execute('SELECT branch_id FROM customers WHERE id=?',(cc,)).fetchone(); bid=cust['branch_id']; amount=float(r['Loan_Amount']); total=float(r['Total_Payable']); days=int(float(r['Duration_Days'])); start=date.fromisoformat(excel_date(r['Start_Date'])); daily=money(total/days); end=start+timedelta(days=days-1); lt=r['Loan_Type'] or 'ORIGINAL'; opening=float(r['Opening_Balance'] or 0); newcash=float(r['New_Cash_Amount'] or 0); cycle=money(opening+newcash) if lt=='TOPUP' else money(amount); parent=None
-            if r['Parent_Loan_Ref']:
+            cc=custmap[r['Customer_Code']]; cust=c.execute('SELECT branch_id FROM customers WHERE id=?',(cc,)).fetchone(); bid=cust['branch_id']
+            amount=_clean_num(r['Loan_Amount'], 0.0); total=_clean_num(r['Total_Payable'], 0.0); days=max(1, _clean_num(r['Duration_Days'], 1, as_int=True))
+            raw_start=_import_date(r['Start_Date'], fallback_today=True)
+            start=date.fromisoformat(raw_start) if raw_start != 'N/A' else date.today()
+            daily=money(total/days); end=(start+timedelta(days=days-1)).isoformat()
+            lt=_clean_cell(r['Loan_Type'], 'ORIGINAL'); opening=_clean_num(r['Opening_Balance'], 0.0); newcash=_clean_num(r['New_Cash_Amount'], 0.0)
+            cycle=money(opening+newcash) if lt=='TOPUP' else money(amount); parent=None
+            if r['Parent_Loan_Ref'] and _clean_cell(r['Parent_Loan_Ref'], 'N/A') != 'N/A':
                 parent=loanmap.get(r['Parent_Loan_Ref'])
                 if not parent: raise ValueError(f'Parent_Loan_Ref {r["Parent_Loan_Ref"]} must be loaded before child top-up {r["Loan_Ref"]}.')
-            cur=c.execute('''INSERT INTO loans(customer_id,branch_id,amount,interest_type,interest_rate,total_payable,daily_due,start_date,end_date,duration_days,frequency,status,loan_type,parent_loan_id,opening_balance,new_cash_amount,cycle_base,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(cc,bid,amount,r['Interest_Type'],float(r['Interest_Rate'] or 0),total,daily,start.isoformat(),end.isoformat(),days,r['Frequency'],r['Status'],lt,parent,opening,newcash,cycle,r['Loan_Ref']))
+            sql='INSERT INTO loans(customer_id,branch_id,amount,interest_type,interest_rate,total_payable,daily_due,start_date,end_date,duration_days,frequency,status,loan_type,parent_loan_id,opening_balance,new_cash_amount,cycle_base,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+            cur=c.execute(sql,(cc,bid,amount,_clean_cell(r['Interest_Type'], 'N/A'),_clean_num(r['Interest_Rate'], 0.0),total,daily,start.isoformat(),end,days,_clean_cell(r['Frequency'], 'N/A'),_clean_cell(r['Status'], 'ACTIVE'),lt,parent,opening,newcash,cycle,r['Loan_Ref']))
             lid=cur.lastrowid; loanmap[r['Loan_Ref']]=lid; counts['loans_added']+=1
             for i in range(days):
-                exp=daily if i<days-1 else money(total-daily*(days-1)); c.execute('INSERT INTO schedules(loan_id,due_date,expected,paid) VALUES(?,?,?,0)',(lid,(start+timedelta(days=i)).isoformat(),exp))
+                exp=daily if i<days-1 else money(total-daily*(days-1))
+                c.execute('INSERT INTO schedules(loan_id,due_date,expected,paid) VALUES(?,?,?,0)',(lid,(start+timedelta(days=i)).isoformat(),exp))
             audit(c,'IMPORT','LOAN',lid,f'legacy_ref={r["Loan_Ref"]};amount={amount};total={total}')
         paymap={r['legacy_ref']:r['id'] for r in c.execute('SELECT legacy_ref,id FROM payments WHERE legacy_ref IS NOT NULL').fetchall()}
         for r in rows['Collections']:
             if r['Payment_Ref'] in paymap: counts['payments_existing']+=1; continue
-            lid=loanmap[r['Loan_Ref']]; loan=c.execute('SELECT customer_id,branch_id FROM loans WHERE id=?',(lid,)).fetchone(); amt=float(r['Amount']); pd=excel_date(r['Payment_Date'])
-            cur=c.execute('INSERT INTO payments(loan_id,customer_id,branch_id,payment_date,amount,mode,reference,notes,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?)',(lid,loan['customer_id'],loan['branch_id'],pd,amt,r['Mode'],r['Reference'],r['Notes'],r['Payment_Ref'])); counts['payments_added']+=1; audit(c,'IMPORT','PAYMENT',cur.lastrowid,f'legacy_ref={r["Payment_Ref"]};loan={r["Loan_Ref"]};amount={amt}')
+            lid=loanmap[r['Loan_Ref']]; loan=c.execute('SELECT customer_id,branch_id FROM loans WHERE id=?',(lid,)).fetchone()
+            amt=_clean_num(r['Amount'], 0.0); pd=_import_date(r['Payment_Date'], fallback_today=False)
+            cur=c.execute('INSERT INTO payments(loan_id,customer_id,branch_id,payment_date,amount,mode,reference,notes,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?)',(lid,loan['customer_id'],loan['branch_id'],pd,amt,_clean_cell(r['Mode'], 'N/A'),_clean_cell(r['Reference'], 'N/A'),_clean_cell(r['Notes'], 'N/A'),r['Payment_Ref']))
+            counts['payments_added']+=1; audit(c,'IMPORT','PAYMENT',cur.lastrowid,f'legacy_ref={r["Payment_Ref"]};loan={r["Loan_Ref"]};amount={amt}')
         for lid in loanmap.values(): rebuild_schedule_paid(c,lid)
         expmap={r['legacy_ref']:r['id'] for r in c.execute('SELECT legacy_ref,id FROM expenses WHERE legacy_ref IS NOT NULL').fetchall()}
         for r in rows['Expenses']:
             if r['Expense_Ref'] in expmap: counts['expenses_existing']+=1; continue
-            cur=c.execute('INSERT INTO expenses(branch_id,expense_date,category,amount,mode,description,employee,frequency,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?)',(brmap[r['Branch_Code'].upper()],excel_date(r['Expense_Date']),r['Category'],float(r['Amount']),r['Mode'],r['Description'],r['Employee'],r['Frequency'],r['Expense_Ref'])); counts['expenses_added']+=1; audit(c,'IMPORT','EXPENSE',cur.lastrowid,f'legacy_ref={r["Expense_Ref"]};amount={r["Amount"]}')
+            ed=_import_date(r['Expense_Date'], fallback_today=False)
+            cur=c.execute('INSERT INTO expenses(branch_id,expense_date,category,amount,mode,description,employee,frequency,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?)',(brmap[_clean_cell(r['Branch_Code'], 'N/A').upper()],ed,_clean_cell(r['Category'], 'N/A'),_clean_num(r['Amount'], 0.0),_clean_cell(r['Mode'], 'N/A'),_clean_cell(r['Description'], 'N/A'),_clean_cell(r['Employee'], 'N/A'),_clean_cell(r['Frequency'], 'N/A'),r['Expense_Ref']))
+            counts['expenses_added']+=1; audit(c,'IMPORT','EXPENSE',cur.lastrowid,f'legacy_ref={r["Expense_Ref"]};amount={r["Amount"]}')
         c.commit(); c.close(); return True,[],counts
     except Exception as e:
         c.rollback(); c.close(); return False,[str(e)],counts
