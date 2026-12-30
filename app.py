@@ -1856,9 +1856,11 @@ def import_legacy(data_bytes):
             sql='INSERT INTO loans(customer_id,branch_id,amount,interest_type,interest_rate,total_payable,daily_due,start_date,end_date,duration_days,frequency,status,loan_type,parent_loan_id,opening_balance,new_cash_amount,cycle_base,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
             cur=c.execute(sql,(cc,bid,amount,_clean_cell(r['Interest_Type'], 'N/A'),_clean_num(r['Interest_Rate'], 0.0),total,daily,start.isoformat(),end,days,_clean_cell(r['Frequency'], 'N/A'),_clean_cell(r['Status'], 'ACTIVE'),lt,parent,opening,newcash,cycle,r['Loan_Ref']))
             lid=cur.lastrowid; loanmap[r['Loan_Ref']]=lid; counts['loans_added']+=1
-            for i in range(days):
-                exp=daily if i<days-1 else money(total-daily*(days-1))
-                c.execute('INSERT INTO schedules(loan_id,due_date,expected,paid) VALUES(?,?,?,0)',(lid,(start+timedelta(days=i)).isoformat(),exp))
+            sched_rows = [
+                (lid, (start + timedelta(days=i)).isoformat(), daily if i < days - 1 else money(total - daily * (days - 1)))
+                for i in range(days)
+            ]
+            c.executemany('INSERT INTO schedules(loan_id,due_date,expected,paid) VALUES(?,?,?,0)', sched_rows)
             audit(c,'IMPORT','LOAN',lid,f'legacy_ref={r["Loan_Ref"]};amount={amount};total={total}')
         paymap={r['legacy_ref']:r['id'] for r in c.execute('SELECT legacy_ref,id FROM payments WHERE legacy_ref IS NOT NULL').fetchall()}
         for r in rows['Collections']:
@@ -1867,7 +1869,8 @@ def import_legacy(data_bytes):
             amt=_clean_num(r['Amount'], 0.0); pd=_import_date(r['Payment_Date'], fallback_today=False)
             cur=c.execute('INSERT INTO payments(loan_id,customer_id,branch_id,payment_date,amount,mode,reference,notes,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?)',(lid,loan['customer_id'],loan['branch_id'],pd,amt,_clean_cell(r['Mode'], 'N/A'),_clean_cell(r['Reference'], 'N/A'),_clean_cell(r['Notes'], 'N/A'),r['Payment_Ref']))
             counts['payments_added']+=1; audit(c,'IMPORT','PAYMENT',cur.lastrowid,f'legacy_ref={r["Payment_Ref"]};loan={r["Loan_Ref"]};amount={amt}')
-        for lid in loanmap.values(): rebuild_schedule_paid(c,lid)
+        touched_loan_ids = {loanmap[r['Loan_Ref']] for r in rows['Collections'] if r['Loan_Ref'] in loanmap}
+        for lid in touched_loan_ids: rebuild_schedule_paid(c, lid)
         expmap={r['legacy_ref']:r['id'] for r in c.execute('SELECT legacy_ref,id FROM expenses WHERE legacy_ref IS NOT NULL').fetchall()}
         for r in rows['Expenses']:
             if r['Expense_Ref'] in expmap: counts['expenses_existing']+=1; continue
