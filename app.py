@@ -504,6 +504,57 @@ def calc_total(amount,itype,rate,supplied):
     if itype=='Percentage': return money(amount+amount*rate/100)
     return money(supplied)
 
+_NA_TOKENS = {"na", "n/a", "none", "null", "-"}
+
+def _is_na_token(val):
+    if val is None:
+        return True
+    s = str(val).strip().lower()
+    return s == "" or s in _NA_TOKENS
+
+def _clean_cell(val, default="N/A"):
+    if val is None:
+        return default
+    s = str(val).strip()
+    if s == "" or s.lower() in {"na", "n/a"}:
+        return "N/A"
+    if s.lower() in {"none", "null", "-"}:
+        return default
+    return s
+
+def _clean_num(val, default=0.0, as_int=False):
+    if _is_na_token(val):
+        return default
+    s = str(val).strip().replace(",", "").replace("₹", "")
+    try:
+        num = float(s)
+        return int(round(num)) if as_int else num
+    except (TypeError, ValueError):
+        return default
+
+def _clean_date(val, default="N/A"):
+    if isinstance(val, (datetime, date)):
+        return val.date().isoformat() if isinstance(val, datetime) else val.isoformat()
+    if val is None:
+        return default
+    s = str(val).strip()
+    if s == "" or s.lower() in {"na", "n/a"}:
+        return "N/A"
+    if s.lower() in {"none", "null", "-"}:
+        return default
+    try:
+        num = float(s)
+        if 20000 <= num <= 80000:
+            return (date(1899, 12, 30) + timedelta(days=int(num))).isoformat()
+    except (TypeError, ValueError):
+        pass
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(s, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return default
+
 def parse_amount(d,k): return float(d.get(k) or 0)
 def fmt(v): return f'₹{money(v):,.2f}'
 
