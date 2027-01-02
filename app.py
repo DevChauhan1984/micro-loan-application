@@ -678,6 +678,38 @@ def _pager_html(path, page_num, per_page, total_rows):
         '</div>'
     )
 
+def _order_loans_parents_first(loan_rows, existing_refs=None):
+    """Order loan rows so parent loans precede child top-ups before validation."""
+    resolved = {str(r).strip() for r in (existing_refs or ()) if str(r).strip()}
+    ordered = []
+    remaining = list(loan_rows)
+
+    while remaining:
+        progressed = []
+        deferred = []
+        for row in remaining:
+            if isinstance(row, dict):
+                ref = str(row.get("loan_ref") or row.get("ref") or row.get("id") or "").strip()
+                parent_ref = str(row.get("parent_loan_ref") or row.get("Parent_Loan_Ref") or "").strip()
+            else:
+                ref = str(getattr(row, "loan_ref", "") or "").strip()
+                parent_ref = str(getattr(row, "parent_loan_ref", "") or "").strip()
+
+            if not parent_ref or parent_ref in resolved:
+                ordered.append(row)
+                if ref:
+                    resolved.add(ref)
+                progressed.append(row)
+            else:
+                deferred.append(row)
+
+        if not progressed:
+            ordered.extend(deferred)
+            break
+        remaining = deferred
+
+    return ordered
+
 def render_lion_loader():
     return """
     <div id="lion-loader" class="lion-loader" role="status" aria-live="polite" aria-busy="false">
@@ -1941,6 +1973,7 @@ def import_legacy(data_bytes):
             cur=c.execute('INSERT INTO customers(name,mobile,whatsapp,address,notes,branch_id,legacy_code) VALUES(?,?,?,?,?,?,?)',(_clean_cell(r['Customer_Name'], 'N/A'),_clean_cell(r['Mobile'], 'N/A'),_clean_cell(r['WhatsApp'], 'N/A'),_clean_cell(r['Address'], 'N/A'),_clean_cell(r['Notes'], 'N/A'),brmap[_clean_cell(r['Branch_Code'], 'N/A').upper()],r['Customer_Code']))
             custmap[r['Customer_Code']]=cur.lastrowid; counts['customers_added']+=1; audit(c,'IMPORT','CUSTOMER',cur.lastrowid,f'legacy_code={r["Customer_Code"]}')
         loanmap={r['legacy_ref']:r['id'] for r in c.execute('SELECT legacy_ref,id FROM loans WHERE legacy_ref IS NOT NULL').fetchall()}
+        deferred_loans = []
         for r in rows['Loans']:
             if r['Loan_Ref'] in loanmap: counts['loans_existing']+=1; continue
             cc=custmap[r['Customer_Code']]; cust=c.execute('SELECT branch_id FROM customers WHERE id=?',(cc,)).fetchone(); bid=cust['branch_id']
@@ -1950,9 +1983,12 @@ def import_legacy(data_bytes):
             daily=money(total/days); end=(start+timedelta(days=days-1)).isoformat()
             lt=_clean_cell(r['Loan_Type'], 'ORIGINAL'); opening=_clean_num(r['Opening_Balance'], 0.0); newcash=_clean_num(r['New_Cash_Amount'], 0.0)
             cycle=money(opening+newcash) if lt=='TOPUP' else money(amount); parent=None
-            if r['Parent_Loan_Ref'] and _clean_cell(r['Parent_Loan_Ref'], 'N/A') != 'N/A':
-                parent=loanmap.get(r['Parent_Loan_Ref'])
-                if not parent: raise ValueError(f'Parent_Loan_Ref {r["Parent_Loan_Ref"]} must be loaded before child top-up {r["Loan_Ref"]}.')
+            parent_ref = _clean_cell(r['Parent_Loan_Ref'], 'N/A') if r['Parent_Loan_Ref'] else 'N/A'
+            if parent_ref != 'N/A':
+                parent = loanmap.get(parent_ref)
+                if not parent:
+                    deferred_loans.append(r)
+                    continue
             sql='INSERT INTO loans(customer_id,branch_id,amount,interest_type,interest_rate,total_payable,daily_due,start_date,end_date,duration_days,frequency,status,loan_type,parent_loan_id,opening_balance,new_cash_amount,cycle_base,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
             cur=c.execute(sql,(cc,bid,amount,_clean_cell(r['Interest_Type'], 'N/A'),_clean_num(r['Interest_Rate'], 0.0),total,daily,start.isoformat(),end,days,_clean_cell(r['Frequency'], 'N/A'),_clean_cell(r['Status'], 'ACTIVE'),lt,parent,opening,newcash,cycle,r['Loan_Ref']))
             lid=cur.lastrowid; loanmap[r['Loan_Ref']]=lid; counts['loans_added']+=1
@@ -1962,6 +1998,33 @@ def import_legacy(data_bytes):
             ]
             c.executemany('INSERT INTO schedules(loan_id,due_date,expected,paid) VALUES(?,?,?,0)', sched_rows)
             audit(c,'IMPORT','LOAN',lid,f'legacy_ref={r["Loan_Ref"]};amount={amount};total={total}')
+
+        _pending = deferred_loans
+        while _pending:
+            _next_pending = []
+            _progressed = False
+            for r in _pending:
+                parent_ref = _clean_cell(r['Parent_Loan_Ref'], 'N/A')
+                parent = loanmap.get(parent_ref)
+                if not parent:
+                    _next_pending.append(r)
+                    continue
+                start = date.fromisoformat(str(r['Start_Date'])[:10])
+                days = int(r['Duration_Days'])
+                amount = _clean_num(r['Amount'], 0.0)
+                total = _clean_num(r['Total_Payable'], amount)
+                daily = money(total / days); end = (start + timedelta(days=days - 1)).isoformat()
+                lt = _clean_cell(r['Loan_Type'], 'ORIGINAL'); opening = _clean_num(r['Opening_Balance'], 0.0); newcash = _clean_num(r['New_Cash_Amount'], 0.0)
+                cycle = money(opening + newcash) if lt == 'TOPUP' else money(amount)
+                cc = custmap[r['Customer_Ref']]; bid = branchmap[_clean_cell(r['Branch_Code'], 'B01')]
+                sql='INSERT INTO loans(customer_id,branch_id,amount,interest_type,interest_rate,total_payable,daily_due,start_date,end_date,duration_days,frequency,status,loan_type,parent_loan_id,opening_balance,new_cash_amount,cycle_base,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+                cur=c.execute(sql,(cc,bid,amount,_clean_cell(r['Interest_Type'], 'N/A'),_clean_num(r['Interest_Rate'], 0.0),total,daily,start.isoformat(),end,days,_clean_cell(r['Frequency'], 'N/A'),_clean_cell(r['Status'], 'ACTIVE'),lt,parent,opening,newcash,cycle,r['Loan_Ref']))
+                lid=cur.lastrowid; loanmap[r['Loan_Ref']]=lid; counts['loans_added']+=1
+                _progressed = True
+            if not _progressed:
+                bad = _next_pending[0]
+                raise ValueError(f'Parent_Loan_Ref {bad["Parent_Loan_Ref"]} must be loaded before child top-up {bad["Loan_Ref"]}.')
+            _pending = _next_pending
         paymap={r['legacy_ref']:r['id'] for r in c.execute('SELECT legacy_ref,id FROM payments WHERE legacy_ref IS NOT NULL').fetchall()}
         for r in rows['Collections']:
             if r['Payment_Ref'] in paymap: counts['payments_existing']+=1; continue
