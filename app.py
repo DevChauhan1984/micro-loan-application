@@ -255,6 +255,14 @@ class TursoConn:
             rowcount = len(rows)
         return _TursoCursor(rows, lastrowid=lastrowid, rowcount=rowcount)
 
+
+    def executemany(self, sql, seq_of_params):
+        rows = list(seq_of_params)
+        if not rows:
+            return self
+        for params in rows:
+            self.execute(sql, params)
+        return self
     def executescript(self, script):
         for stmt in script.split(';'):
             s = stmt.strip()
