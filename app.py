@@ -2553,9 +2553,9 @@ class Handler(BaseHTTPRequestHandler):
         status_where=" AND c.active=1" if status_filter=='active' else (" AND c.active=0" if status_filter=='inactive' else "")
         per_page = 25
         try:
-            page = max(1, int((query.get('page', ['1'])[0] or '1')))
+            page_num = max(1, int((query.get('page', ['1'])[0] or '1')))
         except ValueError:
-            page = 1
+            page_num = 1
         u_cur = getattr(self, 'user', None)
         if is_readonly_user(u_cur) and u_cur.get('branch_id') is not None:
             brs=c.execute('SELECT id,code,name FROM branches WHERE id=?', (u_cur.get('branch_id'),)).fetchall()
@@ -2565,9 +2565,9 @@ class Handler(BaseHTTPRequestHandler):
             f'''SELECT COUNT(*) AS cnt FROM customers c WHERE 1=1{where}{status_where}'''
         ).fetchone()['cnt']
         total_pages = max(1, (total_customers + per_page - 1) // per_page)
-        if page > total_pages:
-            page = total_pages
-        offset = (page - 1) * per_page
+        if page_num > total_pages:
+            page_num = total_pages
+        offset = (page_num - 1) * per_page
         rows=c.execute(f'''SELECT c.*,b.code branch_code FROM customers c
             LEFT JOIN branches b ON b.id=c.branch_id
             WHERE 1=1{where}{status_where} ORDER BY c.id ASC LIMIT ? OFFSET ?''', (per_page, offset)).fetchall()
@@ -2595,14 +2595,14 @@ class Handler(BaseHTTPRequestHandler):
             if bid: qs.append(f'branch={bid}')
             return '/customers?' + '&'.join(qs)
         pager_links = []
-        if page > 1:
-            pager_links.append(f'<a class="linkbtn" href="{_cust_url(page - 1)}">Prev</a>')
-        for p_num in range(max(1, page - 2), min(total_pages, page + 2) + 1):
-            active_cls = ' class="linkbtn active"' if p_num == page else ' class="linkbtn"'
+        if page_num > 1:
+            pager_links.append(f'<a class="linkbtn" href="{_cust_url(page_num - 1)}">Prev</a>')
+        for p_num in range(max(1, page_num - 2), min(total_pages, page_num + 2) + 1):
+            active_cls = ' class="linkbtn active"' if p_num == page_num else ' class="linkbtn"'
             pager_links.append(f'<a{active_cls} href="{_cust_url(p_num)}">{p_num}</a>')
-        if page < total_pages:
-            pager_links.append(f'<a class="linkbtn" href="{_cust_url(page + 1)}">Next</a>')
-        pager_html = f'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px"><span class="muted">Page {page} of {total_pages} ({total_customers} total)</span>{"".join(pager_links)}</div>'
+        if page_num < total_pages:
+            pager_links.append(f'<a class="linkbtn" href="{_cust_url(page_num + 1)}">Next</a>')
+        pager_html = f'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px"><span class="muted">Page {page_num} of {total_pages} ({total_customers} total)</span>{"".join(pager_links)}</div>'
         body=f'<h1>Customers — {escape(bname)}</h1><div class="panel"><form method="post" action="/customers" class="grid"><div><label>Name*</label><input name="name" required><label>Branch*</label><select name="branch_id" required>{opts}</select></div><div><label>Mobile</label><input name="mobile"><label>WhatsApp</label><input name="whatsapp"></div><div><label>Address</label><input name="address"><label>Notes</label><textarea name="notes"></textarea><label>&nbsp;</label><button>Add Customer</button></div></form><p class="muted">Branch is mandatory. Loans and collections inherit the customer branch.</p></div>{purge_all_html('customer', '/customers', 'Delete All Customers') if (getattr(self,'user',None) or {}).get('role')=='admin' else ''}<div class="panel"><h2>Customer Register</h2>{filter_form}<div class="tablewrap"><table><tr><th>Name</th><th>Branch</th><th>Mobile</th><th>WhatsApp</th><th>Address</th><th>Notes</th><th>Status</th><th>Actions</th></tr>{trs}</table></div>{pager_html}</div>'
         send_html(self,page('Customers',body,bid, user=getattr(self, 'user', None)))
 
