@@ -199,22 +199,46 @@ class TursoConn:
 
 
     def _post_pipeline(self, requests):
+        import time
         payload = json.dumps({'requests': requests}).encode('utf-8')
-        headers = {
-            'Authorization': f'Bearer {self.token}',
-            'Content-Type': 'application/json',
-            'Connection': 'keep-alive',
-        }
-        if _TURSO_POOL is not None:
-            resp = _TURSO_POOL.urlopen('POST', self.pipeline_url, body=payload, headers=headers)
-            if resp.status >= 400:
-                raise RuntimeError(f'Turso HTTP {resp.status}: {resp.data.decode("utf-8", "replace")}')
-            data = json.loads(resp.data.decode('utf-8'))
-        else:
-            req = urllib.request.Request(self.pipeline_url, data=payload, headers=headers, method='POST')
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-        return data.get('results', [])
+        last_err = None
+        for attempt in range(3):
+            headers = {
+                'Authorization': f'Bearer {self.token}',
+                'Content-Type': 'application/json',
+                'Connection': 'close' if attempt > 0 else 'keep-alive',
+            }
+            try:
+                if _TURSO_POOL is not None and attempt == 0:
+                    resp = _TURSO_POOL.urlopen('POST', self.pipeline_url, body=payload, headers=headers)
+                    if resp.status >= 400:
+                        raise RuntimeError(f'Turso HTTP {resp.status}: {resp.data.decode("utf-8", "replace")}')
+                    data = json.loads(resp.data.decode('utf-8'))
+                else:
+                    req = urllib.request.Request(self.pipeline_url, data=payload, headers=headers, method='POST')
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        data = json.loads(resp.read().decode('utf-8'))
+                return data.get('results', [])
+            except Exception as exc:
+                last_err = exc
+                msg = str(exc)
+                transient = (
+                    'RemoteDisconnected' in msg
+                    or 'Connection aborted' in msg
+                    or 'Connection reset' in msg
+                    or 'Broken pipe' in msg
+                    or 'ProtocolError' in msg
+                    or 'timed out' in msg.lower()
+                )
+                if not transient or attempt == 2:
+                    raise
+                if _TURSO_POOL is not None and hasattr(_TURSO_POOL, 'clear'):
+                    try:
+                        _TURSO_POOL.clear()
+                    except Exception:
+                        pass
+                time.sleep(0.25 * (attempt + 1))
+        raise last_err
 
     @staticmethod
     def _decode_result(res):
@@ -256,12 +280,31 @@ class TursoConn:
         return _TursoCursor(rows, lastrowid=lastrowid, rowcount=rowcount)
 
 
-    def executemany(self, sql, seq_of_params):
+    def executemany(self, sql, seq_of_params, chunk_size=50):
         rows = list(seq_of_params)
         if not rows:
             return self
-        for params in rows:
-            self.execute(sql, params)
+        for i in range(0, len(rows), chunk_size):
+            batch = rows[i:i + chunk_size]
+            reqs = [
+                {
+                    'type': 'execute',
+                    'stmt': {
+                        'sql': sql,
+                        'args': [self._arg(v) for v in params],
+                    },
+                }
+                for params in batch
+            ]
+            reqs.append({'type': 'close'})
+            try:
+                results = self._post_pipeline(reqs)
+                for res in results[:-1]:
+                    if res.get('type') == 'error':
+                        raise RuntimeError(res['error'].get('message', 'Turso SQL error'))
+            except Exception:
+                for params in batch:
+                    self.execute(sql, params)
         return self
     def executescript(self, script):
         for stmt in script.split(';'):
