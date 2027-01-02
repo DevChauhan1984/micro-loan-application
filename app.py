@@ -2052,17 +2052,24 @@ def import_legacy(data_bytes):
                 if not parent:
                     _next_pending.append(r)
                     continue
-                start = date.fromisoformat(str(r['Start_Date'])[:10])
-                days = int(r['Duration_Days'])
-                amount = _clean_num(r['Amount'], 0.0)
-                total = _clean_num(r['Total_Payable'], amount)
+                raw_start = _import_date(r['Start_Date'], fallback_today=True)
+                start = date.fromisoformat(raw_start) if raw_start != 'N/A' else date.today()
+                days = max(1, _clean_num(r['Duration_Days'], 1, as_int=True))
+                amount = _clean_num(r['Loan_Amount'], 0.0)
+                total = _clean_num(r['Total_Payable'], 0.0)
                 daily = money(total / days); end = (start + timedelta(days=days - 1)).isoformat()
                 lt = _clean_cell(r['Loan_Type'], 'ORIGINAL'); opening = _clean_num(r['Opening_Balance'], 0.0); newcash = _clean_num(r['New_Cash_Amount'], 0.0)
                 cycle = money(opening + newcash) if lt == 'TOPUP' else money(amount)
-                cc = custmap[r['Customer_Ref']]; bid = branchmap[_clean_cell(r['Branch_Code'], 'B01')]
+                cc = custmap[r['Customer_Code']]; cust = c.execute('SELECT branch_id FROM customers WHERE id=?', (cc,)).fetchone(); bid = cust['branch_id']
                 sql='INSERT INTO loans(customer_id,branch_id,amount,interest_type,interest_rate,total_payable,daily_due,start_date,end_date,duration_days,frequency,status,loan_type,parent_loan_id,opening_balance,new_cash_amount,cycle_base,legacy_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
                 cur=c.execute(sql,(cc,bid,amount,_clean_cell(r['Interest_Type'], 'N/A'),_clean_num(r['Interest_Rate'], 0.0),total,daily,start.isoformat(),end,days,_clean_cell(r['Frequency'], 'N/A'),_clean_cell(r['Status'], 'ACTIVE'),lt,parent,opening,newcash,cycle,r['Loan_Ref']))
                 lid=cur.lastrowid; loanmap[r['Loan_Ref']]=lid; counts['loans_added']+=1
+                sched_rows = [
+                    (lid, (start + timedelta(days=i)).isoformat(), daily if i < days - 1 else money(total - daily * (days - 1)))
+                    for i in range(days)
+                ]
+                c.executemany('INSERT INTO schedules(loan_id,due_date,expected,paid) VALUES(?,?,?,0)', sched_rows)
+                audit(c, 'IMPORT', 'LOAN', lid, f'legacy_ref={r["Loan_Ref"]};amount={amount};total={total}')
                 _progressed = True
             if not _progressed:
                 bad = _next_pending[0]
