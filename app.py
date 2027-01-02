@@ -1,3 +1,4 @@
+from urllib.parse import parse_qsl, urlencode, urlsplit
 import os, json, sqlite3, csv, io, shutil, webbrowser, zipfile, urllib.request, hashlib, hmac, secrets, time, xml.etree.ElementTree as ET
 TURSO_DATABASE_URL = os.getenv("TURSO_DATABASE_URL", "").strip()
 TURSO_AUTH_TOKEN = os.getenv("TURSO_AUTH_TOKEN", "").strip()
@@ -619,6 +620,56 @@ def _ref_pill(prefix, obj_id, seq=None, href=None, variant=""):
         return f'<a class="{cls}" href="{href}" title="Record {prefix}{obj_id}">{label}</a>'
     return f'<span class="{cls}" title="Record {prefix}{obj_id}">{label}</span>'
 
+def _parse_page(path, default_per_page=25, max_per_page=200):
+    qs = dict(parse_qsl(urlsplit(path).query, keep_blank_values=False))
+    try:
+        page_num = max(1, int(qs.get("page", "1")))
+    except (TypeError, ValueError):
+        page_num = 1
+    try:
+        per_page = int(qs.get("per_page", str(default_per_page)))
+    except (TypeError, ValueError):
+        per_page = default_per_page
+    per_page = max(10, min(per_page, max_per_page))
+    return page_num, per_page
+
+def _page_url(path, page_num, per_page):
+    parts = urlsplit(path)
+    params = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in ("page", "per_page")]
+    params.append(("page", str(page_num)))
+    params.append(("per_page", str(per_page)))
+    query = urlencode(params)
+    return f"{parts.path}?{query}" if query else parts.path
+
+def _pager_html(path, page_num, per_page, total_rows):
+    total_pages = max(1, (total_rows + per_page - 1) // per_page)
+    page_num = min(page_num, total_pages)
+    start = 0 if total_rows == 0 else (page_num - 1) * per_page + 1
+    end = min(total_rows, page_num * per_page)
+
+    prev_html = (
+        f'<a class="pg-btn" href="{escape(_page_url(path, page_num - 1, per_page))}">Prev</a>'
+        if page_num > 1 else '<span class="pg-btn is-disabled">Prev</span>'
+    )
+    next_html = (
+        f'<a class="pg-btn" href="{escape(_page_url(path, page_num + 1, per_page))}">Next</a>'
+        if page_num < total_pages else '<span class="pg-btn is-disabled">Next</span>'
+    )
+
+    pages = []
+    for pg in range(max(1, page_num - 2), min(total_pages, page_num + 2) + 1):
+        if pg == page_num:
+            pages.append(f'<span class="pg-btn is-active">{pg}</span>')
+        else:
+            pages.append(f'<a class="pg-btn" href="{escape(_page_url(path, pg, per_page))}">{pg}</a>')
+
+    return (
+        '<div class="pg-bar">'
+        f'<span class="pg-meta">Showing <b>{start}-{end}</b> of <b>{total_rows}</b></span>'
+        f'<div class="pg-controls">{prev_html}{"".join(pages)}{next_html}</div>'
+        '</div>'
+    )
+
 def render_lion_loader():
     return """
     <div id="lion-loader" class="lion-loader" role="status" aria-live="polite" aria-busy="false">
@@ -697,6 +748,23 @@ def render_lion_loader():
       .ref-pill--exp  { background: #fffbeb; color: #b45309; border-color: #fde68a; }
       .ref-pill--br   { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
       .ref-seq { color: #64748b; font-weight: 500; font-size: 11px; }
+
+      .pg-bar {
+        display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+        gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e2e8f0;
+        font-variant-numeric: tabular-nums;
+      }
+      .pg-meta { font-size: 12.5px; color: #475569; }
+      .pg-controls { display: flex; align-items: center; gap: 6px; }
+      .pg-btn {
+        display: inline-flex; align-items: center; justify-content: center;
+        min-width: 34px; height: 30px; padding: 0 10px; border-radius: 8px;
+        border: 1px solid #cbd5e1; background: #fff; color: #0f172a;
+        font-size: 12.5px; font-weight: 600; text-decoration: none;
+      }
+      .pg-btn:hover { background: #f8fafc; }
+      .pg-btn.is-active { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+      .pg-btn.is-disabled { opacity: 0.45; pointer-events: none; }
 </style>
     <script>
       (function () {
@@ -2472,7 +2540,10 @@ class Handler(BaseHTTPRequestHandler):
     def loans(self):
         c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('c',bid)
         customers=c.execute(f'SELECT c.*,b.code branch_code FROM customers c LEFT JOIN branches b ON b.id=c.branch_id WHERE c.active=1{where} ORDER BY c.id ASC').fetchall()
-        rows=c.execute(f'''SELECT l.*,c.name,b.code branch_code,COALESCE((SELECT SUM(amount) FROM payments p WHERE p.loan_id=l.id),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE 1=1{where} ORDER BY l.id ASC''').fetchall(); c.close()
+        page_num, per_page = _parse_page(self.path, default_per_page=25)
+        loan_total = c.execute(f'''SELECT COUNT(*) x FROM loans l JOIN customers c ON c.id=l.customer_id WHERE 1=1{where}''').fetchone()['x']
+        loan_pages = max(1, (loan_total + per_page - 1) // per_page); page_num = min(page_num, loan_pages); loan_offset = (page_num - 1) * per_page
+        rows=c.execute(f'''SELECT l.*,c.name,b.code branch_code,COALESCE((SELECT SUM(amount) FROM payments p WHERE p.loan_id=l.id),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE 1=1{where} ORDER BY l.id ASC LIMIT ? OFFSET ?''', (per_page, loan_offset)).fetchall(); c.close()
         opts=''.join(f'<option value="{r["id"]}">{escape(r["name"])} — {escape(r["branch_code"] or "")} — {escape(r["mobile"] or "")}</option>' for r in customers)
         is_admin = (getattr(self, "user", None) or {}).get("role") == "admin"
         def _loan_row(r):
@@ -2491,7 +2562,7 @@ class Handler(BaseHTTPRequestHandler):
         trs = "".join(_loan_row(r) for r in rows)
         js='''<script>function calc(){let a=parseFloat(document.getElementById('amount').value||0),t=document.getElementById('interest_type').value,r=parseFloat(document.getElementById('interest_rate').value||0),x=document.getElementById('total_payable');if(t==='Flat Interest')x.value=(a+r).toFixed(2);else if(t==='Percentage')x.value=(a+a*r/100).toFixed(2);}</script>'''
         action_th = '<th>Actions</th>' if is_admin else ''
-        body=f'''<h1>Loans — {escape(bname)}</h1><div class="panel"><form method="post" action="/loans" class="grid"><div><label>Customer*</label><select name="customer_id" required>{opts}</select><label>Loan Amount*</label><input id="amount" name="amount" type="number" step="0.01" required oninput="calc()"><label>Interest Type*</label><select id="interest_type" name="interest_type" onchange="calc()"><option>Flat Interest</option><option>Percentage</option><option>Flat Total</option><option>Reducing Balance</option></select></div><div><label>Interest / Rate</label><input id="interest_rate" name="interest_rate" type="number" step="0.01" value="0" oninput="calc()"><label>Total Payable*</label><input id="total_payable" name="total_payable" type="number" step="0.01" required><label>Duration (days)*</label><input name="duration_days" type="number" min="1" required></div><div><label>Start Date*</label><input name="start_date" type="date" value="{date.today().isoformat()}" required><label>Frequency</label><select name="frequency"><option>Daily</option><option>Weekly</option><option>Monthly</option></select><label>&nbsp;</label><button>Create Loan</button><p class="muted">The loan branch is inherited from the selected customer.</p></div></form>{js}</div><div class="panel"><h2>Loan Register</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Type</th><th>Cash</th><th>Total Payable</th><th>Balance</th><th>Status</th>{action_th}</tr>{trs}</table></div></div>'''
+        body=f'''<h1>Loans — {escape(bname)}</h1><div class="panel"><form method="post" action="/loans" class="grid"><div><label>Customer*</label><select name="customer_id" required>{opts}</select><label>Loan Amount*</label><input id="amount" name="amount" type="number" step="0.01" required oninput="calc()"><label>Interest Type*</label><select id="interest_type" name="interest_type" onchange="calc()"><option>Flat Interest</option><option>Percentage</option><option>Flat Total</option><option>Reducing Balance</option></select></div><div><label>Interest / Rate</label><input id="interest_rate" name="interest_rate" type="number" step="0.01" value="0" oninput="calc()"><label>Total Payable*</label><input id="total_payable" name="total_payable" type="number" step="0.01" required><label>Duration (days)*</label><input name="duration_days" type="number" min="1" required></div><div><label>Start Date*</label><input name="start_date" type="date" value="{date.today().isoformat()}" required><label>Frequency</label><select name="frequency"><option>Daily</option><option>Weekly</option><option>Monthly</option></select><label>&nbsp;</label><button>Create Loan</button><p class="muted">The loan branch is inherited from the selected customer.</p></div></form>{js}</div><div class="panel"><h2>Loan Register</h2><div class="tablewrap"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Type</th><th>Cash</th><th>Total Payable</th><th>Balance</th><th>Status</th>{action_th}</tr>{trs}</table></div>{_pager_html(self.path, page_num, per_page, loan_total)}</div>'''
         send_html(self,page('Loans',body,bid, user=getattr(self, 'user', None)))
 
     def add_customer(self,d):
@@ -2542,9 +2613,13 @@ class Handler(BaseHTTPRequestHandler):
         c.execute("UPDATE loans SET status='ROLLED_OVER' WHERE id=?",(parent,)); audit(c,'CREATE','TOPUP',lid,f'parent={parent};opening={opening};new_cash={newcash};base={base};total={total};days={days};note={d.get("note","")}'); audit(c,'STATUS','LOAN',parent,f'ROLLED_OVER into top-up #{lid}'); c.commit(); c.close(); redirect(self,f'/loan/{lid}')
 
     def collections(self):
-        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('l',bid); rows=c.execute(f'''SELECT l.id loan_id,c.name,l.total_payable,l.daily_due,COALESCE(SUM(p.amount),0) paid,b.code branch_code FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id LEFT JOIN payments p ON p.loan_id=l.id WHERE l.status='ACTIVE'{where} GROUP BY l.id ORDER BY l.id ASC''').fetchall(); today=date.today().isoformat(); expected=c.execute(f"SELECT COALESCE(SUM(s.expected),0)x FROM schedules s JOIN loans l ON l.id=s.loan_id WHERE l.status='ACTIVE' AND s.due_date=?{where}",(today,)).fetchone()['x']; collected=c.execute(f"SELECT COALESCE(SUM(p.amount),0)x FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.payment_date=?{where}",(today,)).fetchone()['x']; c.close()
-        opts=''.join(f'<option value="{r["loan_id"]}">#{r["loan_id"]} — {escape(r["name"])} — {escape(r["branch_code"] or "")} — Daily {fmt(r["daily_due"])}</option>' for r in rows); trs=''.join(f'<tr><td>{_ref_pill("#", r["loan_id"], variant="pay", href=f"/loan/{r['loan_id']}")}</td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["paid"])}</td><td>{fmt(r["total_payable"]-r["paid"])}</td></tr>' for r in rows)
-        body=f'<h1>Collections — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expected</small><div class="big">{fmt(expected)}</div></div><div class="card"><small>Today Collected</small><div class="big">{fmt(collected)}</div></div><div class="card"><small>Today Shortfall</small><div class="big">{fmt(max(0,expected-collected))}</div></div><div class="card"><small>Collection %</small><div class="big">{(collected/expected*100 if expected else 0):.1f}%</div></div></div><div class="panel"><form method="post" action="/collections" class="grid"><div><label>Loan*</label><select name="loan_id" required>{opts}</select><label>Amount*</label><input name="amount" type="number" step="0.01" min="0.01" required></div><div><label>Payment Date*</label><input name="payment_date" type="date" value="{today}" required><label>Mode</label><select name="mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Other</option></select></div><div><label>Reference</label><input name="reference"><label>Notes</label><input name="notes"><label>&nbsp;</label><button>Post Payment</button></div></form><p class="muted">Branch is inherited from the loan.</p></div><div class="panel"><h2>Active Loans & Balances</h2><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Total</th><th>Paid</th><th>Balance</th></tr>{trs}</table></div>'
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('l',bid); page_num, per_page = _parse_page(self.path, default_per_page=25)
+        all_active=c.execute(f'''SELECT l.id loan_id,c.name,l.daily_due,b.code branch_code FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE l.status='ACTIVE'{where} GROUP BY l.id ORDER BY l.id ASC''').fetchall()
+        col_total = len(all_active)
+        col_pages = max(1, (col_total + per_page - 1) // per_page); page_num = min(page_num, col_pages); col_offset = (page_num - 1) * per_page
+        rows=c.execute(f'''SELECT l.id loan_id,c.name,l.total_payable,l.daily_due,COALESCE(SUM(p.amount),0) paid,b.code branch_code FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id LEFT JOIN payments p ON p.loan_id=l.id WHERE l.status='ACTIVE'{where} GROUP BY l.id ORDER BY l.id ASC LIMIT ? OFFSET ?''', (per_page, col_offset)).fetchall(); today=date.today().isoformat(); expected=c.execute(f"SELECT COALESCE(SUM(s.expected),0)x FROM schedules s JOIN loans l ON l.id=s.loan_id WHERE l.status='ACTIVE' AND s.due_date=?{where}",(today,)).fetchone()['x']; collected=c.execute(f"SELECT COALESCE(SUM(p.amount),0)x FROM payments p JOIN loans l ON l.id=p.loan_id WHERE p.payment_date=?{where}",(today,)).fetchone()['x']; c.close()
+        opts=''.join(f'<option value="{r["loan_id"]}">#{r["loan_id"]} — {escape(r["name"])} — {escape(r["branch_code"] or "")} — Daily {fmt(r["daily_due"])}</option>' for r in all_active); trs=''.join(f'<tr><td>{_ref_pill("#", r["loan_id"], variant="pay", href=f"/loan/{r['loan_id']}")}</td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["paid"])}</td><td>{fmt(r["total_payable"]-r["paid"])}</td></tr>' for r in rows)
+        body=f'<h1>Collections — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expected</small><div class="big">{fmt(expected)}</div></div><div class="card"><small>Today Collected</small><div class="big">{fmt(collected)}</div></div><div class="card"><small>Today Shortfall</small><div class="big">{fmt(max(0,expected-collected))}</div></div><div class="card"><small>Collection %</small><div class="big">{(collected/expected*100 if expected else 0):.1f}%</div></div></div><div class="panel"><form method="post" action="/collections" class="grid"><div><label>Loan*</label><select name="loan_id" required>{opts}</select><label>Amount*</label><input name="amount" type="number" step="0.01" min="0.01" required></div><div><label>Payment Date*</label><input name="payment_date" type="date" value="{today}" required><label>Mode</label><select name="mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Other</option></select></div><div><label>Reference</label><input name="reference"><label>Notes</label><input name="notes"><label>&nbsp;</label><button>Post Payment</button></div></form><p class="muted">Branch is inherited from the loan.</p></div><div class="panel"><h2>Active Loans & Balances</h2><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Total</th><th>Paid</th><th>Balance</th></tr>{trs}</table>{_pager_html(self.path, page_num, per_page, col_total)}</div>'
         send_html(self,page('Collections',body,bid, user=getattr(self, 'user', None)))
 
     def add_payment(self,d):
@@ -2569,7 +2644,10 @@ class Handler(BaseHTTPRequestHandler):
         c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('l',bid); rows=c.execute(f'''SELECT l.*,c.name,b.code branch_code,COALESCE((SELECT SUM(amount) FROM payments p WHERE p.loan_id=l.id),0) paid FROM loans l JOIN customers c ON c.id=l.customer_id LEFT JOIN branches b ON b.id=c.branch_id WHERE l.status='ACTIVE'{where} ORDER BY l.id ASC''').fetchall(); total=sum(money(r['total_payable']-r['paid']) for r in rows); c.close(); trs=''.join(f'<tr><td>{_ref_pill("#", r["id"], variant="loan", href=f"/loan/{r['id']}")}</td><td>{escape(r["name"])}</td><td>{escape(r["branch_code"] or "")}</td><td>{r["loan_type"]}</td><td>{fmt(r["total_payable"])}</td><td>{fmt(r["paid"])}</td><td><b>{fmt(r["total_payable"]-r["paid"])}</b></td><td><a class="linkbtn" href="/loan/{r["id"]}">View</a></td></tr>' for r in rows); body=f'<h1>Total Amount to be Collected — {escape(bname)}</h1><div class="cards"><div class="card"><small>Portfolio Outstanding</small><div class="big">{fmt(total)}</div></div><div class="card"><small>Active Loans</small><div class="big">{len(rows)}</div></div></div><div class="panel"><table><tr><th>Loan</th><th>Customer</th><th>Branch</th><th>Type</th><th>Total Payable</th><th>Paid</th><th>Outstanding</th><th></th></tr>{trs}</table></div>'; send_html(self,page('Outstanding',body,bid, user=getattr(self, 'user', None)))
 
     def expenses(self):
-        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('e',bid); u_cur=getattr(self,'user',None); brs=c.execute('SELECT id,code,name FROM branches WHERE id=?',(u_cur.get('branch_id'),)).fetchall() if (is_readonly_user(u_cur) and u_cur.get('branch_id') is not None) else c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY id ASC').fetchall(); rows=c.execute(f'SELECT e.*,b.code branch_code FROM expenses e LEFT JOIN branches b ON b.id=e.branch_id WHERE 1=1{where} ORDER BY id ASC LIMIT 300').fetchall(); today=date.today().isoformat(); month=today[:7]; td=c.execute(f'SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE expense_date=?{where}',(today,)).fetchone()['x']; tm=c.execute(f"SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE substr(expense_date,1,7)=?{where}",(month,)).fetchone()['x']; c.close(); opts='<option value="" disabled selected>Select branch</option>'+''.join(f'<option value="{r["id"]}">{escape(r["code"])} — {escape(r["name"])}</option>' for r in brs); trs=''.join(f'<tr><td>{r["expense_date"]}</td><td>{escape(r["branch_code"] or "")}</td><td>{escape(r["category"])}</td><td>{fmt(r["amount"])}</td><td>{escape(r["mode"] or "")}</td><td>{escape(r["frequency"] or "")}</td><td>{escape(r["employee"] or "")}</td><td>{escape(r["description"] or "")}</td></tr>' for r in rows); body=f'<h1>Expenses — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expenses</small><div class="big">{fmt(td)}</div></div><div class="card"><small>This Month Expenses</small><div class="big">{fmt(tm)}</div></div></div><div class="panel"><form method="post" action="/expenses" class="grid"><div><label>Branch*</label><select name="branch_id" required>{opts}</select><label>Date*</label><input name="expense_date" type="date" value="{today}" required><label>Category*</label><input name="category" required></div><div><label>Amount*</label><input name="amount" type="number" step="0.01" min="0.01" required><label>Payment Mode</label><select name="mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Other</option></select><label>Frequency</label><select name="frequency"><option>One-time</option><option>Daily</option><option>Monthly</option></select></div><div><label>Employee / Collector</label><input name="employee"><label>Description</label><input name="description"><label>&nbsp;</label><button>Add Expense</button></div></form></div><div class="panel"><table><tr><th>Date</th><th>Branch</th><th>Category</th><th>Amount</th><th>Mode</th><th>Frequency</th><th>Employee</th><th>Description</th></tr>{trs}</table></div>'; send_html(self,page('Expenses',body,bid, user=getattr(self, 'user', None)))
+        c=conn(); bid=effective_branch(getattr(self,'user',None),branch_from_request(self.path)); bname=branch_name(c,bid); where=branch_clause('e',bid); u_cur=getattr(self,'user',None); brs=c.execute('SELECT id,code,name FROM branches WHERE id=?',(u_cur.get('branch_id'),)).fetchall() if (is_readonly_user(u_cur) and u_cur.get('branch_id') is not None) else c.execute('SELECT id,code,name FROM branches WHERE active=1 ORDER BY id ASC').fetchall(); page_num, per_page = _parse_page(self.path, default_per_page=50)
+        exp_total = c.execute(f'SELECT COUNT(*) x FROM expenses e WHERE 1=1{where}').fetchone()['x']
+        exp_pages = max(1, (exp_total + per_page - 1) // per_page); page_num = min(page_num, exp_pages); exp_offset = (page_num - 1) * per_page
+        rows=c.execute(f'SELECT e.*,b.code branch_code FROM expenses e LEFT JOIN branches b ON b.id=e.branch_id WHERE 1=1{where} ORDER BY id ASC LIMIT ? OFFSET ?', (per_page, exp_offset)).fetchall(); today=date.today().isoformat(); month=today[:7]; td=c.execute(f'SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE expense_date=?{where}',(today,)).fetchone()['x']; tm=c.execute(f"SELECT COALESCE(SUM(amount),0)x FROM expenses e WHERE substr(expense_date,1,7)=?{where}",(month,)).fetchone()['x']; c.close(); opts='<option value="" disabled selected>Select branch</option>'+''.join(f'<option value="{r["id"]}">{escape(r["code"])} — {escape(r["name"])}</option>' for r in brs); trs=''.join(f'<tr><td>{r["expense_date"]}</td><td>{escape(r["branch_code"] or "")}</td><td>{escape(r["category"])}</td><td>{fmt(r["amount"])}</td><td>{escape(r["mode"] or "")}</td><td>{escape(r["frequency"] or "")}</td><td>{escape(r["employee"] or "")}</td><td>{escape(r["description"] or "")}</td></tr>' for r in rows); body=f'<h1>Expenses — {escape(bname)}</h1><div class="cards"><div class="card"><small>Today Expenses</small><div class="big">{fmt(td)}</div></div><div class="card"><small>This Month Expenses</small><div class="big">{fmt(tm)}</div></div></div><div class="panel"><form method="post" action="/expenses" class="grid"><div><label>Branch*</label><select name="branch_id" required>{opts}</select><label>Date*</label><input name="expense_date" type="date" value="{today}" required><label>Category*</label><input name="category" required></div><div><label>Amount*</label><input name="amount" type="number" step="0.01" min="0.01" required><label>Payment Mode</label><select name="mode"><option>Cash</option><option>UPI</option><option>Bank</option><option>Other</option></select><label>Frequency</label><select name="frequency"><option>One-time</option><option>Daily</option><option>Monthly</option></select></div><div><label>Employee / Collector</label><input name="employee"><label>Description</label><input name="description"><label>&nbsp;</label><button>Add Expense</button></div></form></div><div class="panel"><table><tr><th>Date</th><th>Branch</th><th>Category</th><th>Amount</th><th>Mode</th><th>Frequency</th><th>Employee</th><th>Description</th></tr>{trs}</table>{_pager_html(self.path, page_num, per_page, exp_total)}</div>'; send_html(self,page('Expenses',body,bid, user=getattr(self, 'user', None)))
 
     def add_expense(self,d):
         amount=parse_amount(d,'amount'); bid=int(d['branch_id']) if d.get('branch_id','').isdigit() else None
